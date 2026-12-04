@@ -254,12 +254,25 @@ class read_mom_file(file_reader):
     tag_to_rank={ 0:'mon', 1:'dip', 2:'qad', 3:'oct', 4:'hxd'}
     comtag=['!']
     dic={}
+    _internal_length_units='BOHR'
+    _ANG_TO_BOHR=1.8897259886
+    length_units="BOHR" 
+    input_length_units="BOHR" 
     atom_types=None
     atom_coordinates=None
     site_dmp_di=None
+    def get_conversion_factor(self,start,target):
+        if start==target:
+            return 1
+        elif start=='ANGSTROM' and target=='BOHR':
+            return self._ANG_TO_BOHR
+        else: raise NotImplementedError()
     def __init__(self,inp_fi):
         file_reader.__init__(self,inp_fi)
-        self.extract_data()
+        try:
+            self.extract_data()
+        except Exception as ex:
+            raise Exception(f"Cannot read data from {inp_fi}:") from ex
     def extract_data(self):
         """ The moment file is structure by a commented header and blocks describing sites """
         # Orientation
@@ -269,16 +282,46 @@ class read_mom_file(file_reader):
         atom_lines=self.get_line_no(match=r'[A-Z][a-z]?[_]?[0-9]* ', fullmatch=False)
         if len(atom_lines)<1:
             raise Exception(f"Atom lines not found\n{self.input_file}")
+
+        all_lines=self.lines_no
+        
+        # check units
+        units_lines=self.get_line_no( match=r'units .*', fullmatch=True, case_sensitive=False)
+        units_set=False
+        for i in units_lines:
+            j,l=all_lines[i]
+            assert j==i, f"Internal logic broken {i} {j}"
+            if units_set: raise ValueError(f"Units set doubly? see lines {units_lines}")
+            vals=l.split()
+            if len(vals)==1: raise ValueError(f"No value on line: {l}")
+            elif len(vals)>2: raise ValueError(f"Multipoles values on line: {l}")
+            else: length_unit=vals[1].upper()
+
+            if length_unit=='BOHR':
+                self.input_length_units='BOHR'
+            elif length_unit=='ANGSTROM':
+                self.input_length_units='ANGSTROM'
+            else: raise Valuerror(f"Not recognized {length_unit}")
+
+        conversion=self.get_conversion_factor(self.input_length_units, self._internal_length_units)
+
+        
+
         # Check if atom lines were recognized correctly
         for i,e in enumerate(empty_lines):
-            if i<len(empty_lines)-1:
+            if i+1 in empty_lines:
+                continue # multineline commen
+            elif i+1 in units_lines:
+                continue
+            elif i<len(empty_lines)-1:
                 # Skip if consecutive empty line
                 if empty_lines[i+1] == e+1:
                     pass
                 # In case the document does not end after this line
                 elif e<len(self.lines)-1:
                     if not e+1 in atom_lines:
-                        raise Exception(f"Line {e} is empty, Total lines {len(self.lines)}:\n{atom_lines}")
+                        raise Exception(f"Line {e} ({self.lines[e]}) is empty expected something on line {e+1} but its empty. ({self.lines[e+1]})" +\
+                                f"Total lines {len(self.lines)}:\n{atom_lines}")
             if i==len(empty_lines)-1:
                 if e!=len(self.lines)-1:
                     raise Exception
@@ -318,7 +361,7 @@ class read_mom_file(file_reader):
             # Get coordiantes
             try:
                 assert len(ar)>4, f"Expected line of at least 4 (to accomodate coordinates), got: {atom_data_line}"
-                xyz=np.array([ float(x) for x in ar[1:4]])
+                xyz=np.array([ float(x) for x in ar[1:4]])*conversion
             except Exception as ex:
                 raise Exception(f"Error in getting coordiantes for {atom_data_line}: {ex}")
 
@@ -363,8 +406,9 @@ class read_mom_file(file_reader):
                     raise Exception(f"Did not find key {n} in {self.tag_to_rank}")
                 k=self.tag_to_rank[n]
                 end=start+(n+1)*2-1
-                mom_di.update({k: np.array(moment_comps[start:end]) })
+                mom_di.update({k: np.array(moment_comps[start:end]) }) # *conversion**n })
                 start=end
+
 
             atoms.append({'atom_type':at_type, 'xyz':xyz, 'rank':rank, 'mom_di':mom_di})
 

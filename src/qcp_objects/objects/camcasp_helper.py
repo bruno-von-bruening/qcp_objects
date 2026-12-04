@@ -1,6 +1,6 @@
 from qcp_objects.util.import_helper import *
 from qcp_objects.file_readers.camcasp_reader import read_camcasp_sites
-class camcasp_sites(BaseModel):
+class camcasp_sites(myBaseModel):
     site_types: List[str]
     site_tags: List[str]
     coordinates: List[Tuple[float,float,float]]
