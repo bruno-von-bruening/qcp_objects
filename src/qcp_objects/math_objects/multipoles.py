@@ -2,6 +2,12 @@ from . import *
 
 allowed_representation=Literal['S','C']
 
+def orient_component_labels(rank: int):
+    """ORIENT labels in real spherical component order for one rank."""
+    return [f'Q{rank}0'] + [f'Q{rank}{m}{suffix}' for m in range(1, rank + 1)
+                            for suffix in ('c', 's')]
+
+
 @val_call
 def num_elements_per_rank(rank:int,rep:allowed_representation,symm:bool=False) -> int:
     """ return number of elements per moment"""

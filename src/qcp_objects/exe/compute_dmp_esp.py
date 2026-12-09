@@ -15,7 +15,7 @@ def main_par():
     import argparse as ap ; par=ap.ArgumentParser(description=description, prog=prog, epilog=epilog, formatter_class=ap.RawDescriptionHelpFormatter)
     # add 
     add=par.add_argument
-    add("--mom",     help="CamCasp/ORIENT/JSON moment file")
+    add("--mom",     help="CamCasp/ORIENT .mom file or JSON with atom_types, atom_coordinates, and spherical_moments or cartesian_moments")
     add("--grid",    help="CamCasp/ORIENT/JSON grid file")
     add("--ranks",   default="all_available", help="Which ranks to consider")
     add("-o",'--ofile',   help="Name of outputfile")

@@ -1,9 +1,12 @@
+import warnings
+
 from . import *
 from qcp_objects.math_objects import allowed_representation
-from qcp_objects.math_objects.multipoles import  num_elements_per_rank
-from qcp_objects.math_objects.multipoles import key_mapper, triangular_index, symmetrize_tensor
+from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder, DEFAULT_ORDERING, OrderedCartesianModel
+from qcp_objects.math_objects.multipoles import num_elements_per_rank
+from qcp_objects.math_objects.multipoles import key_mapper, symmetrize_tensor
 
-class multipoles_base(myBaseModel):
+class multipoles_base(OrderedCartesianModel):
     """ Delivers a single tensor of given rank"""
 
     rank: int
@@ -15,11 +18,9 @@ class multipoles_base(myBaseModel):
         if symm is None:
             symm=self.symmetrized
         
-        if not symm:
-            shape= [3]*rank
-        else:
-            shape= [num_elements_per_rank(rank,self.representation, symm=True)]*rank
-        return shape
+        if symm or self.representation == 'S':
+            return [num_elements_per_rank(rank, self.representation, symm=True)]
+        return [3] * rank
 
     @property
     def matrix(self):
@@ -28,28 +29,28 @@ class multipoles_base(myBaseModel):
 
 
     @val_call
-    def from_dict(self,di:Dict[str,float], symm:bool=False):
+    def from_dict(self, di: Dict[str, float], symm: bool = False, ordering=None):
         """ Assumes a dict with """
-        r=list(set( len(k) for k in di.keys() ))
+        r = {len(key_mapper(k)) for k in di}
         assert len(r)==1, f"from_dict only works for single rank multipole tensors got ranks {r}:\n{di.keys()}"
-        rank=r[0]
+        rank = r.pop()
         
+        order = self.ordering if ordering is None else CartesianComponentOrder(ordering)
         if symm:
             di=symmetrize_tensor(di)
-            mat=np.zeros(num_elements_per_rank(rank,'C', symm=True))
-            for k,v in di.items():
-                idx=key_mapper(k)
-                tri_idx=triangular_index(*sorted( [ idx[:],idx[::-1] ] , reverse=True)[0]) # get large to small (lower triangular!)
-                mat[tri_idx]=v
+            labels = order.labels(rank)
+            mat = np.zeros(len(labels))
+            for label, value in di.items():
+                mat[labels.index(label)] = value
         else:
-            mat=np.zeros(self.get_shape(rank,symm=False))
+            mat=np.zeros([3] * rank)
             for k,v in di.items():
                 idx=key_mapper(k)
                 mat[tuple(idx)]=v
         mat=mat.flatten().tolist()
         
         return dict(
-            rank=rank,
+            rank=rank, ordering=order,
             tensor_elements=mat,
             symmetrized=symm,
             representation='C'
@@ -65,67 +66,77 @@ class multipoles_base(myBaseModel):
             
             assert not 'tensor_elements' in kwargs, "If positional dict argument is given, tensor_elements cannot be given as kwarg"
             symm=kwargs.get('symmetrized', False)
-            load_di=self.from_dict(di, symm=symm)
+            load_di=self.from_dict(di, symm=symm, ordering=kwargs.pop('ordering', DEFAULT_ORDERING))
             for k,v in load_di.items():
                 if k in kwargs.keys():
                     assert kwargs[k]==v, f"Conflict in loading from dict and kwarg for {k}: {kwargs[k]} vs {v}"
                 kwargs.update( {k:v} )
 
-        super().__init__(**kwargs )
+        super().__init__(**kwargs)
+        self.check()
 
-class molecular_multipoles_base(myBaseModel):
+    def check(self) -> None:
+        """Validate the component count for this rank and representation."""
+        expected = num_elements_per_rank(self.rank, self.representation,
+                                         symm=self.symmetrized or self.representation == 'S')
+        if len(self.tensor_elements) != expected:
+            raise ValueError(f'Rank {self.rank} ({self.representation}) requires {expected} '
+                             f'components, got {len(self.tensor_elements)}')
+
+class molecular_multipoles_base(OrderedCartesianModel):
     ranks: List[int]
     tensor_elements: List[float]
     symmetrized: List[bool]|bool = False
     representation: List[allowed_representation]|allowed_representation
 
-    # def get_shape(self, rank, symm:bool|None=None):
-    #     if symm is None:
-    #         symm=self.symmetrized
-    #     
-    #     if not symm:
-    #         shape= [3]*rank
-    #     else:
-    #         shape= [num_elements_per_rank(rank,self.representation, symm=True)]*rank
-    #     return shape
+    def _rank_blocks(self):
+        count = len(self.ranks)
+        reps = self.representation if isinstance(self.representation, list) else [self.representation] * count
+        syms = self.symmetrized if isinstance(self.symmetrized, list) else [self.symmetrized] * count
+        if len(reps) != count or len(syms) != count:
+            raise ValueError('Provide one representation and symmetry flag per rank, or a shared value')
+        start = 0
+        for rank, rep, sym in zip(self.ranks, reps, syms):
+            stop = start + num_elements_per_rank(rank, rep, symm=sym)
+            yield rank, rep, start, stop
+            start = stop
 
-    # @property
-    # def matrix(self):
-    #     return np.array(self.tensor_elements).reshape( self.get_shape(self.rank) )
     @property
     def slices(self):
-        if isinstance(self.representation,str): rep=[self.representation]*len(self.ranks)
-        else: rep=self.representation
-        if isinstance(self.symmetrized, bool): syms=[self.symmetrized]*len(self.ranks)
-        else: sysm=self.symmetrized
-        slices_base=[ num_elements_per_rank(i,rep,symm=sym) for i,rep,sym in zip(self.ranks,rep,syms) ]
-        slices=[ (sum(slices_base[0:j]),sum(slices_base[0:j])+slices_base[j]) for j in range(len(slices_base))]
-        return slices
+        return [(start, stop) for _, _, start, stop in self._rank_blocks()]
 
-    def write_orient_moment_file(self,expansion_center=[0,0,0], output_file='mom_dummy.mom'):
-        assert isinstance(self.representation,str)
-        if not self.symmetrized: raise NotImplementedError
-        ar=[ self.tensor_elements[s:e] for s,e in self.slices ]
-        if self.representation=='S':
-            pass
-        else:
-            from qcp_objects.objects.properties import rotate_multipoles
-            mats=rotate_multipoles.get_mat_sph_to_crt_stone()
+    def write_orient_moment_file(self, expansion_center=None, output_file='mom_dummy.mom', *, expansion_centers=None):
+        from qcp_objects.objects.properties import custom_mtp_mom_file, rotate_multipoles
 
-            ar_new=[]
-            for x,rk in zip(ar,self.ranks):
-                ar_new+=[np.array(x)@mats[rk]]
-            ar=ar_new
-        
-        new_ar=[] if 0 in self.ranks else [0]
-        assert {1,2,3,4}.issubset(set(self.ranks)) # expect mono to hexadecapoles for orient
-        for a in ar: new_ar+=a.tolist()
+        symmetries = self.symmetrized if isinstance(self.symmetrized, list) else [self.symmetrized]
+        if not all(symmetries):
+            raise NotImplementedError('ORIENT export requires symmetric multipoles')
 
-        from qcp_objects.objects.properties import custom_mtp_mom_file
-        custom_mtp_mom_file(output_file,[1],[ new_ar],[expansion_center],)
+        if not self.ranks or any(rank not in range(5) for rank in self.ranks):
+            raise ValueError('The .mom writer supports ranks 0 through 4; supply at least one rank')
+        if len(set(self.ranks)) != len(self.ranks):
+            raise ValueError('Each multipole rank may appear only once')
+        missing = sorted(set(range(1, max(self.ranks))) - set(self.ranks))
+        if missing:
+            warnings.warn(f'{output_file}: using labeled moments for omitted intermediate ranks '
+                          f'{missing}; their components default to zero', stacklevel=2)
+        moments = {}
+        for rank, rep, start, stop in self._rank_blocks():
+            components = self.tensor_elements[start:stop]
+            if rep == 'C':
+                components = rotate_multipoles.cartesian_to_spherical(
+                    rank, components, ordering=self.ordering)
+            moments[rank] = components
+        if expansion_centers is not None:
+            if expansion_center is not None or len(expansion_centers) != 1:
+                raise ValueError('Supply a single molecular expansion center')
+            expansion_center = expansion_centers[0]
+        if expansion_center is None:
+            expansion_center = getattr(self, 'expansion_center', (0, 0, 0))
+        custom_mtp_mom_file(output_file, [1], [moments], [expansion_center])
         return output_file
-    
-    def from_dict(self,di:Dict[str,float], symmetrize:bool=True):
+
+    def from_dict(self, di: Dict[str, float], symmetrize: bool = True, ordering=None):
         """ Assumes a dict with shape 'xx':'value' """
 
         outdi=dict(
@@ -136,12 +147,14 @@ class molecular_multipoles_base(myBaseModel):
         )
 
         # gather by rank:
-        ranks=list(set( len(k) for k in di.keys() ))
+        order = self.ordering if ordering is None else CartesianComponentOrder(ordering)
+        outdi['ordering'] = order
+        ranks = sorted({len(key_mapper(k)) for k in di})
         for r in ranks:
             # gather all keys of this rank
-            subdi={ k:v for k,v in di.items() if len(k)==r }
+            subdi={ k:v for k,v in di.items() if len(key_mapper(k))==r }
             # build tensor for this rank
-            mom=multipoles_base(subdi, rank=r, symmetrized=symmetrize)
+            mom=multipoles_base(subdi, rank=r, symmetrized=symmetrize, ordering=order)
             outdi['ranks'].append(r)
             outdi['tensor_elements']+=mom.tensor_elements
             outdi['symmetrized'].append(mom.symmetrized)
@@ -150,15 +163,9 @@ class molecular_multipoles_base(myBaseModel):
         return outdi
 
     def check_num_els(self):
-        excpected_num_els=[
-            num_elements_per_rank(r, rep, symm=symm) for r,rep,symm in zip(
-                self.ranks,
-                self.representation if isinstance(self.representation,list) else [self.representation]*len(self.ranks),
-                self.symmetrized if isinstance(self.symmetrized,list) else [self.symmetrized]*len(self.ranks)
-            )
-        ]
-        assert len(self.tensor_elements)==sum(excpected_num_els), f"Number of tensor elements {len(self.tensor_elements)} does not match expected {sum(excpected_num_els)} for ranks {self.ranks} with symmetrization {self.symmetrized} and representation {self.representation}"  
-        
+        expected = sum(stop - start for _, _, start, stop in self._rank_blocks())
+        if len(self.tensor_elements) != expected:
+            raise ValueError(f'Ranks {self.ranks} require {expected} components, got {len(self.tensor_elements)}')
 
     def __init__(self, *args, **kwargs):
         if len(args)>0:
@@ -167,20 +174,20 @@ class molecular_multipoles_base(myBaseModel):
             assert isinstance(di,Dict), "If positional argument is given, it must be a dict"
             
             assert not 'tensor_elements' in kwargs, "If positional argument is given, tensor_elements cannot be given as kwarg"
-            outdi=self.from_dict(di, symmetrize=True)
+            outdi=self.from_dict(di, symmetrize=True, ordering=kwargs.pop('ordering', DEFAULT_ORDERING))
 
             for k,v in outdi.items():
                 assert not k in kwargs, f"If positional argument is given, {k} cannot be given as kwarg"
                 kwargs.update( {k:v} )
 
         super().__init__(**kwargs )
+        self.check_num_els()
         for k in ['symmetrized','representation']:
             if isinstance( getattr(self,k), list):
                 unique_els=set( getattr(self,k) )
                 if len(unique_els)==1:
                     setattr(self,k, unique_els.pop() )
-        
-        self.check_num_els()
+
 
 
 

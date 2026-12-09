@@ -1,4 +1,5 @@
 from . import *
+from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder, DEFAULT_ORDERING
 from .file_reader_base import file_reader_2, enumline
 
 from qcp_objects.crude_objects.polarizabilities.polarisability_base import (
@@ -160,9 +161,9 @@ class site_helper(myBaseModel):
 
         return kwargs
     @val_call
-    def make_pol_tensors(self, values:List[float]) -> polarizability_tensor:
+    def make_pol_tensors(self, values: List[float], ordering: CartesianComponentOrder = DEFAULT_ORDERING) -> polarizability_tensor:
         pol_tens= polarizability_tensor(
-            tensor_elements=values,
+            tensor_elements=values, ordering=ordering,
             induced_ranks=self.ranks_induced,
             field_ranks=self.ranks_field,
             induced_representation=self.representation,
@@ -192,7 +193,7 @@ class read_isapol_pol_file(file_reader_2):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
     
-    def read_file(self, expected_format:formats|None=None):
+    def read_file(self, expected_format: formats | None = None, *, ordering=DEFAULT_ORDERING):
 
         # There are two file formats for localised and not localised for some reason
         
@@ -232,7 +233,7 @@ class read_isapol_pol_file(file_reader_2):
             content=self.lines_nocom[bstart+1 : bend ]
             nums=get_nums(content)
 
-            pol_tens+=[ site.make_pol_tensors(nums) ]
+            pol_tens+=[ site.make_pol_tensors(nums, ordering) ]
             freqs+=[ site.freq ]
 
         if format==formats.pairwise:

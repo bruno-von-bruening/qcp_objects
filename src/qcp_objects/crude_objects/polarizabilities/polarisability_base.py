@@ -1,11 +1,12 @@
 from ...objects.polarisabilities import *
 from . import *
 
-from qcp_objects.math_objects.multipoles import num_elements_per_rank, triangular_index
-from itertools import permutations
+from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder, DEFAULT_ORDERING, OrderedCartesianModel
+from qcp_objects.math_objects.multipoles import num_elements_per_rank
+from itertools import product
 
 from qcp_objects.math_objects import allowed_representation
-from qcp_objects.math_objects.multipoles import key_mapper
+from qcp_objects.math_objects.multipoles import key_mapper, symmetrize_tensor
 
 
 class polarizability_single(myBaseModel):
@@ -44,7 +45,7 @@ class polarizability_single(polarizability_single):
 
 # v0.1.04 added direct provision of AC shift
 
-class polarizability_tensor(myBaseModel):
+class polarizability_tensor(OrderedCartesianModel):
     """
     Representation: Either list specifying each rank or string indicating all ranks
     PHYSICAL MEANING: Matrix of Induced mutlipole elements for external multipolar field elements
@@ -63,173 +64,54 @@ class polarizability_tensor(myBaseModel):
 
 @val_call
 def polarizabilities_from_dict(
-    inp:Dict[str,float], symmetrize=True
+    inp:Dict[str,float], symmetrize=True, ordering: CartesianComponentOrder = DEFAULT_ORDERING
 ) -> dict:
 
 
-    @val_call
-    def flat_key(key:str, ranks:List[int])->int:
-        """ identifies the position of key e.g. (xx) within a flatt and concatenated multipole tensor"""
-        try:
-            ints=key_mapper(key)
-
-            rank=len(ints)
-            if symmetrize and len(ints)>1:
-                local_ind = triangular_index(*reversed(ints)) # provided as upper triangular but I store as lower!
-            else:
-                local_ind = sum(ints[i] * 3**(rank-i-1) for i in range(rank))  # first should be small!
-            ind=sum(
-                num_elements_per_rank(i,rep='C',symm=symmetrize) for i  in [ 
-                    r for r in ranks if r<rank 
-                ]
-            )+local_ind
-        except Exception as ex:
-            raise Exception(f"Could not make flat key for {key} with ranks {ranks}, {ints}: {ex}") from ex
-
-        return ind
-
-
-    def cartesian_description(key)->Tuple[str,str]:
-        reg=r"[x-z,0]+@[x-z,0]+"
-        assert len(key)>2, f"Expected at least three key {reg}, got {key}"
-        assert re.fullmatch(reg, key), f"Got key {key}, expected something of form {reg}"
-        return key.split('@')
-
-    pairs=sorted([ (cartesian_description(k),v) for k,v in inp.items()], key=lambda x: x[0] )
-
+    """Pack labeled induced@field components along two independent Cartesian axes."""
+    components = {}
+    for label, value in inp.items():
+        if not re.fullmatch(r'(?:[xyz]+|0)@(?:[xyz]+|0)', label):
+            raise ValueError(f'Expected an induced@field Cartesian component, got {label!r}')
+        induced, field = label.split('@')
+        components[induced, field] = value
 
     if symmetrize:
-        blocks=[]
-        for (a,b),v in pairs:
-            blocks+=[ dict(
-                ind=len(key_mapper(a)), 
-                ind_val=a,
-                field=len(key_mapper(b)),
-                field_val=b,
-                val=v,
-            )]
-        # first clear all duplicates in the blocks
-        def small_symmetrize(blocks, inner, outer):
-            new_blocks=[]
-            thres=1.e-8
-            for j in sorted(list(set([ b[inner] for b in blocks]))):
-                # continue if nothing to symmetrize
-                sel_inner=[ b for b in blocks if b[inner]==j]
-                if j<2:
-                    new_blocks+=sel_inner
-                else:
-                    for i in sorted(list(set([ b[outer] for b in sel_inner]))):
-                        sel=[ b for b in sel_inner if b[outer]==i]
+        # Average field permutations for each induced label, then induced permutations
+        # for each field label. This also checks symmetry on each axis independently.
+        for _ in range(2):
+            by_label = {}
+            for (outer, inner), value in components.items():
+                by_label.setdefault(outer, {})[inner] = value
+            components = {(inner, outer): value for outer, group in by_label.items()
+                          for inner, value in symmetrize_tensor(group).items()}
 
-                        for outer_val in list(set([ the_sel[f"{outer}_val"] for the_sel in sel ])):
-                            uniques={}
-                            small_sel=[ the_sel for the_sel in sel if the_sel[f"{outer}_val"]==outer_val]
-                            for s in small_sel:
-                                #choices=sorted( [s[f"{inner}_val"], ''.join(reversed(list(s[f"{inner}_val"])))], key=lambda x:list(x) )
-                                base = s[f"{inner}_val"]
-                                # enumerate all unique permutations that have the same counts of x,y,z
-                                choices = sorted(
-                                    {''.join(p) for p in permutations(base)},
-                                    key=lambda x: list(x)
-                                )
-                                identified=choices[0]
+    def axis_indices(axis):
+        ranks = sorted({len(key_mapper(pair[axis])) for pair in components})
+        labels = []
+        for rank in ranks:
+            if symmetrize:
+                labels.extend(ordering.labels(rank))
+            else:
+                labels.extend(''.join(axes) or '0' for axes in product('xyz', repeat=rank))
+        return ranks, {label: i for i, label in enumerate(labels)}
+
+    induced_ranks, rows = axis_indices(0)
+    field_ranks, columns = axis_indices(1)
+    matrix = np.zeros((len(rows), len(columns)))
+    for (induced, field), value in components.items():
+        matrix[rows[induced], columns[field]] = value
+
+    return dict(tensor_elements=matrix.ravel().tolist(), ordering=ordering, symmetrized=symmetrize,
+                induced_ranks=induced_ranks, induced_representation='C',
+                field_ranks=field_ranks, field_representation='C')
 
 
-                                if not identified in uniques.keys():
-                                    found=[ ss for ss in small_sel if ss[f"{inner}_val"] in choices ]
-                                    if len(found)>0:
-                                        vals=[ ss['val'] for ss in found ]
-                                        avg=sum(vals)/len(vals)
-                                        difs=[ abs(v-avg) for v in vals ]
-                                        assert all( d<thres for d in difs), f"Difference larger {thres}: {difs}"
-                                        val=avg
-                                    
-                                    else: raise Exception(found)
-
-                                    uniques.update({ identified : s})
-                                    uniques[identified].update({
-                                        'val':val, f"{inner}_val":identified,
-                                    })
-                            new_blocks+=list( uniques.values() )
-                
-            return new_blocks
-        blocks=small_symmetrize(blocks, 'field','ind')
-        blocks=small_symmetrize(blocks, 'ind','field')
-        pairs=[
-            ((b['ind_val'],b['field_val']), b['val']) for b in blocks
-        ]
-
-
-
-
-
-    ranks_ind, ranks_field=[
-        list(set(len(p[0][i]) for p in pairs)) for i in range(2)
-    ]
-    shape=[
-        sum( 
-            num_elements_per_rank(i,rep='C',symm=symmetrize) for i  in ranks
-        )
-        for ranks in [ranks_ind,ranks_field]
-    ]
-
-
-    pairs_in_int=[]
-
-
-
-    for p,v in pairs:
-        try:
-            pairs_in_int.append((
-                tuple([ flat_key(p[i], ranks) 
-                        for i,ranks in enumerate([ranks_ind, ranks_field])
-                ]), v)
-            )
-        except Exception as ex:
-            raise Exception(f"Could not process pair {p} with value {v}: {ex}\n{pairs}") from ex
-
-
-    try:
-        mat=np.zeros(shape)
-        
-        for (i,j),v in pairs_in_int:
-            if not (j,i) in [ x[0] for x in pairs_in_int]:
-                mat[i,j]=v
-            #    pass
-            #else:
-            #    found=[ x for x in pairs_in_int if x[0]==(j,i)]
-            #    assert len(found)==1
-            #    v=(v+found[0][1])/2
-            mat[i,j]=v
-    except Exception as ex: raise Exception(f"Could not build matrix of shape {shape}: {ex}") from ex
-
-
-
-
-        # symmetrize
-    
-
-
-    # @val_call
-    # def symmetrize(self,thres=1.e-10) -> polarizability_tensor:
-    #     mat=self.mat
-
-    mat_flat=mat.reshape(-1).tolist()
-
-    return dict( # format of polarisability tensor
-        tensor_elements=mat_flat,
-        symmetrized=symmetrize,
-        induced_ranks=ranks_ind,
-        induced_representation='C',
-        field_ranks=ranks_field,
-        field_representation='C',
-    )
 class polarizability_tensor(polarizability_tensor):
     def __init__(self, *args,**kwargs):
         if len(args)==1:
             if isinstance(args[0],dict):
-                assert len(kwargs)==0, f"Provided dictionary as input but also additional kwargs!"
-                kwargs=polarizabilities_from_dict(args[0])
+                kwargs = polarizabilities_from_dict(args[0], **kwargs)
         elif len(args)>0:
             raise Exception(f"More than 1 positional argument!")
 
@@ -277,7 +159,11 @@ class polarizability_tensor(polarizability_tensor):
                 if r<2:
                     pass
                 elif r==2:
-                    indices=[ triangular_index(i,i) for i in range(3) ]
+                    if self.symmetrized:
+                        labels = self.ordering.labels(2)
+                        indices = [labels.index(axis * 2) for axis in 'xyz']
+                    else:
+                        indices = [0, 4, 8]
                     trace=np.sum([vec[ind+start] for ind in indices])
                     for ind in indices:
                         vec[ind+start]-=trace/3
@@ -296,7 +182,8 @@ class polarizability_tensor(polarizability_tensor):
 
     
 class list_of_polarizability_tensors(myBaseModel):
-    freqsq: List[float]|None=None
+    ordering: CartesianComponentOrder | List[CartesianComponentOrder] = DEFAULT_ORDERING
+    symmetrized: bool | List[bool] = True
     tensor_elements: List[List[float]]
 
     induced_ranks : List[List[int]]
@@ -325,7 +212,7 @@ class list_of_polarizability_tensors(myBaseModel):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.number_of_elements = sum(len(elements) for elements in self.tensor_elements)
-        for key in ('induced_representation', 'field_representation'):
+        for key in ('induced_representation', 'field_representation', 'ordering', 'symmetrized'):
             values = getattr(self, key)
             if isinstance(values, list):
                 if len(values) != len(self.tensor_elements):
@@ -359,8 +246,9 @@ class list_of_polarizability_tensors(myBaseModel):
         keys=[ k for k in polarizability_tensor.model_fields if k not in ['number_of_elements'] ]
         data=self.model_dump(include=keys)
         length=len(self.tensor_elements)
-        for k in ['induced_representation','field_representation']:
-            if isinstance(data[k], str): data[k]=[ data[k] for i in range(length)]
+        for key in ('induced_representation', 'field_representation', 'ordering', 'symmetrized'):
+            if not isinstance(data[key], list):
+                data[key] = [data[key]] * length
 
         centers=[]
         for i in range(length):

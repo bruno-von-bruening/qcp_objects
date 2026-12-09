@@ -2,8 +2,19 @@ from . import *
 from .grids import molecular_isodensity_grid
 from qcp_objects.config.units import Unit, conversion_factor
 import copy
+from functools import lru_cache
+from math import isqrt
+from pydantic import PrivateAttr, model_serializer
 from typing import Literal
 from qcp_objects.file_readers.camcasp_reader import read_mom_file
+from qcp_objects.convention.multipolar_ordering import (
+    CartesianComponentOrder,
+    DEFAULT_ORDERING,
+    OrderedCartesianModel,
+    commute_cartesian_components,
+    get_cartesian_degeneracies,
+)
+from qcp_objects.math_objects.multipoles import num_elements_per_rank, orient_component_labels
 from qcp_objects.objects.polarisabilities.polarisability import polarizability_tensor
 
 
@@ -41,34 +52,68 @@ class geometry(geometry_hidden):
 
 
 class rotate_multipoles():
-    """ Cartesian is in from xx,yy,zz,xy,xz,yz
-    Handle multipoles internally in BOHR!
-    """
+    """Convert between Stone spherical moments and ordered Cartesian components."""
     # Slow version for a quick one 
     def __init__(self, input_format=None, output_format=None):
         # implement test function
         pass
-    def rotate_quick(self, array):
+    @classmethod
+    @lru_cache(maxsize=None)
+    def _stone_transforms(cls, ordering):
+        """Forward and reverse matrices with Cartesian axes in the requested order."""
+        transforms = {}
+        for rank, basis in enumerate(cls.get_mat_spherical_to_crt_stone(ordering=ordering)):
+            # Project onto each orthogonal column and divide by its squared norm.
+            weighted_transpose = basis.T @ get_cartesian_degeneracies(rank, ordering)
+            squared_norms = (weighted_transpose * basis.T).sum(axis=1)
+            projection = weighted_transpose / squared_norms[:, None]
+            transforms[rank] = (basis, projection)
+        return transforms
 
+    @classmethod
+    def _convert_rank(cls, rank, components, representation, ordering):
+        """Convert moments of a single rank (0–4), preserving their units.
+
+        With spherical input ('S'), return packed Cartesian components in the
+        given ordering. With Cartesian input ('C'), read that ordering and
+        project onto the Stone spherical basis.
+
+        Supply a vector of shape (n,) or column vectors of shape (..., n, k).
+        For rank l, n is 2*l + 1 for spherical input and (l+1)*(l+2)//2 for
+        packed Cartesian input. The output uses the same component axis.
+        """
+        if rank not in range(5):
+            raise ValueError(f'Stone conversions support ranks 0 through 4, got {rank}')
+        expected = num_elements_per_rank(rank, representation, symm=True)
+        values = np.asarray(components)
+        # For matrix inputs each column is a separate moment vector.
+        component_count = values.shape[-2] if values.ndim >= 2 else values.size
+        if values.ndim == 0 or component_count != expected:
+            name = 'spherical' if representation == 'S' else 'packed Cartesian'
+            raise ValueError(f'Rank {rank} requires {expected} {name} components per vector, got shape {values.shape}')
+        basis, projection = cls._stone_transforms(CartesianComponentOrder(ordering))[rank]
+        transform = basis if representation == 'S' else projection
+        return transform @ values
+
+    @classmethod
+    def spherical_to_cartesian(cls, rank, components, *, ordering=DEFAULT_ORDERING):
+        """Convert one rank to packed Stone Cartesian components in the same units."""
+        return cls._convert_rank(rank, components, 'S', ordering)
+
+    @classmethod
+    def cartesian_to_spherical(cls, rank, components, *, ordering=DEFAULT_ORDERING):
+        """Project one rank of packed Stone Cartesian components onto the spherical basis."""
+        return cls._convert_rank(rank, components, 'C', ordering)
+
+    def rotate_quick(self, array, *, ordering=DEFAULT_ORDERING):
+        """Convert contiguous spherical ranks with the legacy length scaling."""
+        _, ranges = self.get_min_rank(array)
         length_factor = conversion_factor(Unit.ANGSTROM, Unit.BOHR)
-        matrices=type(self).get_mat_sph_to_crt_stone()
-        assert any([len(array)==x**2 for x in range(1,10)])
-        max_rank, ranges=self.get_min_rank(array)
-        assert len(matrices)>=max_rank, f"{len(matrices)}, {max_rank}"
-
-        return_array=[]
-        for i in range(max_rank):
-            #lw,up=ranges[i]
-            sub_vec=np.array([ array[x] for x in range(*ranges[i]) ])
-            mat=matrices[i]
-            assert mat.shape[1]==len(sub_vec), f"{mat.shape} {len(sub_vec)}"
-            cart_vec = np.matmul(mat, sub_vec) * length_factor ** i
-            return_array.append(cart_vec)
-        flat_array=[]
-        for x in return_array:
-            flat_array+=[float(y) for y in  x ]
-        return flat_array
-
+        result = []
+        for rank, (start, stop) in enumerate(ranges):
+            cartesian = self.spherical_to_cartesian(rank, array[start:stop], ordering=ordering)
+            result.extend((cartesian * length_factor ** rank).tolist())
+        return result
 
     def get_min_rank(self, array):
         levels=[ 2*n+1 for n in range(10) ]
@@ -85,10 +130,16 @@ class rotate_multipoles():
             raise Exception(len(array), lev_ind)
 
     @classmethod
-    def get_mat_sph_to_crt_stone(cls):
+    def get_mat_sph_to_crt_stone(cls, *, ordering=DEFAULT_ORDERING):
+        """Compatibility spelling for get_mat_spherical_to_crt_stone."""
+        return cls.get_mat_spherical_to_crt_stone(ordering=ordering)
+
+    @classmethod
+    def get_mat_spherical_to_crt_stone(cls, *, ordering=DEFAULT_ORDERING):
         """ Provides Matrices to convert spherical representation to cartesian representation in stones definition for a given multipolar rank
         see Theory of Intermolecular Forces, Stone, Second Edition (2013), p.287
-        return a list of matrices, one for each rank from monopoles to hexadecapoles
+        Return a list of matrices, one for each rank from monopoles to hexadecapoles.
+        The ordering keyword selects the Cartesian rows. Columns use Stone spherical order.
 
         The transformtation is achieved by implementing the equations in previously mentioned book chapter.
         Spherical Moments are represented as vector indicating their order (as ordered on the previous pages)
@@ -224,97 +275,178 @@ class rotate_multipoles():
         ])
 
         return [
-            monos, dipos, quads, octos, hexas
+            commute_cartesian_components(basis, rank, source=CartesianComponentOrder.DIAGONAL_FIRST,
+                                         target=ordering)
+            for rank, basis in enumerate((monos, dipos, quads, octos, hexas))
         ]
 
 def custom_mtp_mom_file(filename,z_nums,mul_ar,coords=None, type='unspecified'):
-    """ I just pulled that from """
-    def separate_multipoles(MTPs):
-        ret_di={}
-        order_di={
-            0:"mono", 1:"di", 2:"quadro", 3:"octo", 4:"hexadeca"
-        }
-        lower=0 ; upper=0
-        for i in range(0,100):
-            upper+=(2*i+1)
-            assert upper<=len(MTPs), f"Problem with MTP asignment: {upper} is larger than {len(MTPs)}"
-            ret_di.update({order_di[i]:np.array(MTPs[lower:upper])})
-            if upper==len(MTPs):
-                return ret_di
-            lower=upper
-        raise Exception("Problem with MTP assignment: no end")
+    """Write ORIENT site blocks from flat spherical data or per-rank mappings."""
+    from qcp_global_utils.encoding_and_conversion.encoding import nuclear_charge_to_element_symbol
 
-    if not len(set(map(len,[coords,z_nums,mul_ar])))==1:
-        quit(f"Lengths between objects not uniform:\n"
-                f"coords, z_nums, mul_ar are: {[len(x) for x in [coords,z_nums,mul_ar] ]}")
-    wr=open(filename,'w')
-    wr.write(f"! Multipole moments for {filename}\n"+
-            f"! Based on DF-type: {type}\n\n")
-    cnt_di={}
-    for i in range(len(z_nums)):
-        MTP_di=separate_multipoles(mul_ar[i])
-        from qcp_global_utils.encoding_and_conversion.encoding import nuclear_charge_to_element_symbol
-        at_ty=nuclear_charge_to_element_symbol(z_nums[i])
-        if not at_ty in cnt_di.keys():
-            cnt_di.update({at_ty:1})
-        else:
-            cnt_di[at_ty]+=1
-        wr.write(f"{at_ty}{cnt_di[at_ty]:03d}")
-        if len(coords)>0:
-            coor=[f"{x:.8f}" for x in coords[i]]
-            wr.write(f" {coor[0]:>14} {coor[1]:>14} {coor[2]:>14}")
-        rank=len(list(MTP_di.keys()))-1
-        wr.write(f"   Type {at_ty}  Rank {rank}\n")
-        for order in MTP_di.keys():
-            #wr.write(f"ord-{order:<8}")
-            for pol in MTP_di[order]:
-                h_str=f"{pol:.6f}"
-                wr.write(f" {h_str:>10}")
-            wr.write("\n")
-        wr.write("\n")
+    if coords is None or len(coords) != len(z_nums) or len(mul_ar) != len(z_nums):
+        raise ValueError('Provide one coordinate and one set of moments per site')
+    lines = []
+    written_ranks = set()
+    counts = {}
+    for atomic_number, xyz, site in zip(z_nums, coords, mul_ar):
+        if not isinstance(site, dict):
+            # Legacy callers supply all ranks as a single positional vector.
+            levels = isqrt(len(site))
+            if levels ** 2 != len(site):
+                raise ValueError('Incomplete positional spherical moment vector')
+            site = {l: site[l ** 2:(l + 1) ** 2] for l in range(levels)}
+        if not site or any(rank not in range(5) for rank in site):
+            raise ValueError('Supply at least one rank between 0 and 4')
+        highest = max(site)
+        written_ranks.update(site)
+        labeled = len(site) != highest + 1
+        symbol = nuclear_charge_to_element_symbol(atomic_number)
+        counts[symbol] = counts.get(symbol, 0) + 1
+        position = ' '.join(f'{value:14.8f}' for value in xyz)
+        lines.append(f'{symbol}{counts[symbol]:03d} {position}   Type {symbol}  Rank {highest}')
+        for rank, values in sorted(site.items()):
+            labels = orient_component_labels(rank)
+            if len(values) != len(labels):
+                raise ValueError(f'Rank {rank} requires {len(labels)} spherical components')
+            if labeled:
+                lines.extend(f'{label} = {value:.6f}' for label, value in zip(labels, values))
+            else:
+                lines.append(' '.join(f'{value:10.6f}' for value in values))
+        lines.append('')
+    with open(filename, 'w', encoding='utf-8') as stream:
+        stream.write(f'! Multipole moments for {filename}\n! Based on DF-type: {type}\n')
+        stream.write('! Cartesian site coordinates (x, y, z) in bohr.\n')
+        stream.write('! Stone real spherical moments in atomic units (e * bohr^l for rank l).\n')
+        for rank in sorted(written_ranks):
+            stream.write(f"! Rank {rank} component order: {' '.join(orient_component_labels(rank))}\n")
+        stream.write('\n')
+        stream.write('\n'.join(lines) + '\n')
 
-class multipoles_data(myBaseModel):
+
+class multipoles_data(OrderedCartesianModel):
+    """Site moments in Stone's convention, in atomic units for either representation.
+
+    Each site maps rank tags (mon, dip, qad, oct, hxd by default) to components.
+    The ordering field specifies the packing of both Cartesian input and output.
+    The spherical view keeps the traceless part of symmetric Cartesian moments.
+    """
+
     atom_types: List[str|int]
     atom_coordinates: mynpar
-    site_dmp_di: List
-    tag_to_rank: dict
-    output_file: str = None
-    input_file: str
-    length_units: Literal[tuple(allowed_length_units)]='BOHR'
+    tag_to_rank: Dict[int, str] = Field(default_factory=lambda: read_mom_file.tag_to_rank.copy())
+    output_file: str | None = None
+    input_file: str | None = None
+    length_units: Literal[tuple(allowed_length_units)] = 'BOHR'
+    _spherical_moments: List[Dict[str, np.ndarray]] | None = PrivateAttr(default=None)
+    _cartesian_moments: List[Dict[str, np.ndarray]] | None = PrivateAttr(default=None)
+    _input_is_cartesian: bool = PrivateAttr(default=False)
+
+    def __init__(self, *, spherical_moments=None, cartesian_moments=None, site_dmp_di=None, **data):
+        super().__init__(**data)
+        if sum(value is not None for value in (spherical_moments, cartesian_moments, site_dmp_di)) != 1:
+            raise ValueError('Provide exactly one of spherical_moments, cartesian_moments, or site_dmp_di')
+        is_cartesian = cartesian_moments is not None
+        moments = cartesian_moments if is_cartesian else spherical_moments
+        if moments is None:
+            moments = site_dmp_di
+
+        if not self.atom_types or self.atom_coordinates.shape != (len(self.atom_types), 3):
+            raise ValueError('Provide one three-dimensional coordinate per site')
+        if not np.isfinite(self.atom_coordinates).all():
+            raise ValueError('Site coordinates must be finite')
+        if len(moments) != len(self.atom_types):
+            raise ValueError('Provide one moment mapping per site')
+        ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
+        if len(ranks) != len(self.tag_to_rank) or any(rank not in range(5) for rank in ranks.values()):
+            raise ValueError('Rank tags must be unique and map to ranks 0 through 4')
+        normalized = []
+        for index, site in enumerate(moments):
+            if not isinstance(site, dict) or not site or site.keys() - ranks.keys():
+                raise ValueError(f'Site {index} must contain moments keyed by known rank tags')
+            components = {}
+            for tag in sorted(site, key=ranks.__getitem__):
+                rank = ranks[tag]
+                count = num_elements_per_rank(rank, 'C' if is_cartesian else 'S', symm=True)
+                values = np.array(site[tag], dtype=float, copy=True)
+                if values.shape != (count,):
+                    raise ValueError(f'Site {index}, rank {rank} requires {count} components, got shape {values.shape}')
+                if not np.isfinite(values).all():
+                    raise ValueError(f'Site {index}, rank {rank} contains non-finite components')
+                values.setflags(write=False)
+                components[tag] = values
+            normalized.append(components)
+        if is_cartesian:
+            self._input_is_cartesian = True
+            self._cartesian_moments = normalized
+        else:
+            self._spherical_moments = normalized
+
+    def _convert_moments(self, moments, convert_rank):
+        ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
+        converted = []
+        for site in moments:
+            components = {}
+            for tag, values in site.items():
+                result = convert_rank(ranks[tag], values, ordering=self.ordering)
+                result.setflags(write=False)
+                components[tag] = result
+            converted.append(components)
+        return converted
+
+    @property
+    def spherical_moments(self):
+        """Stone spherical components for each site, computed on first access."""
+        if self._spherical_moments is None:
+            self._spherical_moments = self._convert_moments(self._cartesian_moments, rotate_multipoles.cartesian_to_spherical)
+        return [site.copy() for site in self._spherical_moments]
+
+    @property
+    def cartesian_moments(self):
+        """Packed symmetric Cartesian components for each site, computed on first access."""
+        if self._cartesian_moments is None:
+            self._cartesian_moments = self._convert_moments(self._spherical_moments, rotate_multipoles.spherical_to_cartesian)
+        return [site.copy() for site in self._cartesian_moments]
+
+    @property
+    def site_dmp_di(self):
+        """Compatibility access to the spherical moments."""
+        return self.spherical_moments
+
+    @model_serializer(mode='wrap')
+    def _serialize_moments(self, handler, info):
+        data = handler(self)
+        if self._input_is_cartesian:
+            key, moments = 'cartesian_moments', self._cartesian_moments
+        else:
+            key, moments = 'site_dmp_di', self._spherical_moments
+        if (info.include is None or key in info.include) and (info.exclude is None or key not in info.exclude):
+            data[key] = [{tag: values.tolist() for tag, values in site.items()} for site in moments]
+        return data
+
     @property
     def ranks_list(self):
-        if type(self.site_dmp_di)==type(None):
-            raise Exception(f"Asked for rank, but moments not initialized")
-        tag_to_rank=self.tag_to_rank
-        ranks_list=[]
-        for mom in self.site_dmp_di:
-            tags=mom.keys()
-            if any( [t for t in tags if t not in tag_to_rank.values() ]):
-                raise Exception(f"Moment features tags not known:\n{tags} {tag_to_rank}")
-            ranks=[]
-            for t in tags:
-                rank=[ k for k in tag_to_rank.keys() if t==tag_to_rank[k] ]
-                if len(rank)!=1:
-                    raise Exception(f"Did not found rank for key {t} in {tag_to_rank}")
-                ranks.append(rank[0])
-            ranks_list.append(ranks)
-        return ranks_list
+        ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
+        moments = self._spherical_moments if self._spherical_moments is not None else self._cartesian_moments
+        return [[ranks[tag] for tag in site] for site in moments]
+
     @property
     def max_rank(self):
-        """ Return the maximum rank that occurs in all moments """
-        finished=False
-        max_rank=-1
-        ranks_list=self.ranks_list
-        for i in range(100):
-            if sum([ 1 for x in ranks_list if not i in x ])>0:
-                break
-            else:
-                max_rank=i
-        if max_rank<0:
-            raise Exception(f"Maximum rank smaller than 0, something is off")
-        return max_rank
+        """Return the highest multipole rank present at any site."""
+        return max(max(ranks) for ranks in self.ranks_list)
 
 class DistributedMultipoleMoments(multipoles_data):
+    def write_orient_moment_file(self, output_file='mom_dummy.mom'):
+        """Write all sites as Stone spherical moments with coordinates in bohr."""
+        ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
+        moments = [{ranks[tag]: values for tag, values in site.items()}
+                   for site in self.spherical_moments]
+        atomic_numbers = [element_symbol_to_nuclear_charge(site) if isinstance(site, str) else site
+                          for site in self.atom_types]
+        coordinates = self.atom_coordinates * conversion_factor(self.length_units, Unit.BOHR)
+        custom_mtp_mom_file(output_file, atomic_numbers, moments, coordinates)
+        return output_file
+
     def flatten_moment(self,mom):
         if isinstance(mom, dict):
             new_mom=[]
@@ -323,23 +455,29 @@ class DistributedMultipoleMoments(multipoles_data):
         else:
             raise Exception(f"Unkown type")
         return new_mom
-    #
-    def __init__(self,inp_fi):
-        if type(inp_fi)!=str:
-            raise Exception(f"Expected input as string, got {type(inp_fi)} ({inp_fi})")
+    def __init__(self, inp_fi=None, **data):
+        """Load a .mom or JSON file, or accept the base model's keyword data."""
+        if inp_fi is None:
+            super().__init__(**data)
+            return
+        inp_fi = os.fspath(inp_fi)
+        extension = os.path.splitext(inp_fi)[1].lower()
+        if data and (extension != '.mom' or data.keys() != {'ordering'}):
+            raise ValueError('Only ordering may be supplied alongside a spherical .mom file')
+        if extension == '.mom':
+            raw = read_mom_file(inp_fi)
+            data.update(atom_types=raw.atom_types, atom_coordinates=raw.atom_coordinates,
+                        spherical_moments=raw.site_dmp_di, tag_to_rank=raw.tag_to_rank)
+        elif extension == '.json':
+            with open(inp_fi, encoding='utf-8') as stream:
+                data = json.load(stream)
+            if not isinstance(data, dict):
+                raise ValueError('The JSON moment file must contain an object')
         else:
-            if inp_fi.endswith('.mom'):
-                input_file=inp_fi
-                multipoles_raw=read_mom_file(inp_fi)
-                atom_types=multipoles_raw.atom_types
-                atom_coordinates=multipoles_raw.atom_coordinates
-                site_dmp_di=multipoles_raw.site_dmp_di
-                tag_to_rank=multipoles_raw.tag_to_rank
-                length_units='BOHR'
-            else:
-                raise Exception(f"Error in creating multipoles")
-        super().__init__(input_file=input_file, atom_types=atom_types, atom_coordinates=atom_coordinates, site_dmp_di=site_dmp_di, tag_to_rank=tag_to_rank,
-                         length_units=length_units)
+            raise ValueError(f'Expected a .mom or .json file, got {inp_fi}')
+        data['input_file'] = inp_fi
+        super().__init__(**data)
+
     def return_geom(self, connectivity=False):
         geom=geometry(atom_types=self.atom_types, coordinates=self.atom_coordinates, length_units=self.length_units)
         if connectivity:
@@ -385,11 +523,7 @@ class DistributedMultipoleMoments(multipoles_data):
         return ranks_to_sites, do_ranks
     @validate_call
     def eval_on_grid(self, grid=None, onam=None, laf=None, lmax=None, ranks =None, change_at_cor=True, print_ranks=True):
-        """
-        1. Create grid from provided grid (either file or grid object)
-        2. In case a global cartesian representation does not exist, get its transformation
-            3. Generate an ESP map
-        """
+        """Evaluate the ESP from each site's Stone spherical moments."""
         # Check the grid
         if type(grid)==type(None):
             raise Exception(f"You have to provide a grid!")
@@ -408,12 +542,14 @@ class DistributedMultipoleMoments(multipoles_data):
         eval_points = grid.vertices * conversion_factor(grid.length_units, Unit.BOHR)
         coordinates = self.atom_coordinates * conversion_factor(self.length_units, Unit.BOHR)
         energy_factor = conversion_factor(Unit.HARTREE, Unit.KJ_MOL)
+        moments = self.spherical_moments
         
         mol_esp={} # list of every atomic contribution to grid
         for r, site_mask in ranks_to_sites.items():
             rk_tag=self.tag_to_rank[r]
             at_map=[]
-            for coor, mom in [ (coordinates[i], self.site_dmp_di[i]) for i in site_mask]:
+            for index in site_mask:
+                coor, mom = coordinates[index], moments[index]
                 if rk_tag in mom.keys():
                     mom_cmp=mom[rk_tag]
                     vectors=eval_points-coor
@@ -486,10 +622,7 @@ class DistributedMultipoleMoments(multipoles_data):
             
         return T_matrix
     def to_dict(self):
-        moments_per_site=self.site_dmp_di
-        for i,m in enumerate(moments_per_site):
-            for k in m.keys():
-                moments_per_site[i][k]= moments_per_site[i][k].tolist()
+        moments_per_site = self.spherical_moments
         moment_type='spherical'
         convention='stone'
         atom_types=self.atom_types
@@ -506,14 +639,14 @@ class DistributedMultipoleMoments(multipoles_data):
         }
     @property
     def get_moments(self):
-        convention='cart'
-        if isinstance(convention, type(None)): raise Exception(f"Provide convention to this function")
-        elif convention=='cart':
-            new_array=[]
-            for ar in self.site_dmp_di:
-                ar=self.flatten_moment(ar)
-                new_array.append(rotate_multipoles().rotate_quick(ar))
-            return new_array
+        """Return flattened Cartesian moments with the legacy rank-dependent scaling."""
+        ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
+        length_factor = conversion_factor(Unit.ANGSTROM, Unit.BOHR)
+        return [
+            [float(value) * length_factor ** ranks[tag]
+             for tag, components in site.items() for value in components]
+            for site in self.cartesian_moments
+        ]
 
 
 multipoles = DistributedMultipoleMoments

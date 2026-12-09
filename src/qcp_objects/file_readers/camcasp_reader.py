@@ -1,6 +1,7 @@
 from . import *
 from .file_readers import file_reader
 from qcp_objects.config.units import conversion_factor
+from qcp_objects.math_objects.multipoles import num_elements_per_rank, orient_component_labels
 
 class camcasp_file_reader(file_reader):
     comtag='!'
@@ -381,7 +382,21 @@ class read_mom_file(file_reader):
             if len(atom)<2:
                 raise Exception(f"No line for moments (atom block ends after one line)\n{atom}")
             tokens = ' '.join(line for _, line in atom[1:]).replace('=', ' ').split()
-            moment_comps = np.asarray(tokens, dtype=float)
+            if tokens and tokens[0].upper().startswith('Q'):
+                labels = [label.upper() for level in range(rank + 1)
+                          for label in orient_component_labels(level)]
+                indices = {label: i for i, label in enumerate(labels)}
+                moment_comps = np.zeros(len(labels))
+                if len(tokens) % 2:
+                    raise ValueError(f'Expected label/value pairs for {atom_data_line}')
+                for label, value in zip(tokens[::2], tokens[1::2]):
+                    index = indices.pop(label.upper(), None)
+                    if index is None:
+                        raise ValueError(f'Unknown or duplicate moment {label} for {atom_data_line}')
+                    moment_comps[index] = float(value)
+            else:
+                moment_comps = np.asarray(tokens, dtype=float)
+            # Split the moments
             expected = (rank + 1) ** 2
             if rank < 0 or len(moment_comps) != expected:
                 raise ValueError(f'{atom_data_line}: expected {expected} spherical components '
@@ -524,13 +539,8 @@ class read_isapol_pair_file(BaseModel,file_reader):
                     for j in [0,1]
                 ]
 
-                def elements_per_rank(representation, rank):
-                    if representation=='S':
-                        return 2*rank+1
-                    else: raise Exception(f"Unkown representation tag: \'{representation}\'")
                 def representation_vector_length(representation, ranks):
-                    return np.sum([ elements_per_rank(representation, n) for n in ranks ])
-                    
+                    return sum(num_elements_per_rank(rank, representation, symm=True) for rank in ranks)
 
                 # Check if length matches
                 length_pol, length_org = [ representation_vector_length(representation, ranks) for ranks in [ranks_pol, ranks_org]]

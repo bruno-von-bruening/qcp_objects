@@ -14,7 +14,8 @@ class Localized_Distributed_Polarizabilities(Localized_Distributed_Polarizabilit
         file_reader=read_isapol_pol_file(file_name)
         obj=file_reader.read_file()
         assert issubclass(Localized_Distributed_Polarizabilities, type(obj)), f"Expected to read Localized_Distributed_Polarizabilities but got {type(obj)}"
-        return obj.model_dump()
+        # A .pol file has no Cartesian ordering field. The caller declares its packing.
+        return obj.model_dump(exclude={'ordering'})
 
 
 
