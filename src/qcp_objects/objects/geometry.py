@@ -153,7 +153,6 @@ class geometry_hidden(geometry_hidden):
                 self.units.LENGTH='ANGSTROM'
                 mol_block=f"{len(self.coordinates)}\nDummy Comment\n"
                 for ty,coor in zip( self.atom_types, self.coordinates):
-                    bohr_to_angstrom=0.529177249
                     coor=[f"{float(x):.8f}" for x in coor]
                     mol_block+=f"{ty} {' '.join(coor)}\n"
                 mol_block=mol_block.strip()

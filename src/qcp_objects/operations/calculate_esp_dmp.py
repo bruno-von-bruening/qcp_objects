@@ -1,7 +1,7 @@
 from . import *
 
 from typing import List
-from qcp_objects.objects.properties import multipoles as mom_cl
+from qcp_objects.objects.properties import DistributedMultipoleMoments
 
 # import sys,os; sys.path.insert(1,os.environ["PY_MODULES"])
 # import itertools as it, copy, re, shutil, pickle, json
@@ -19,7 +19,7 @@ def calculate_esp_dmp(multipoles: file, grid: file, ranks: List[int]|str='all_av
     """"""
 
     # Read into py-objects 
-    mom=mom_cl(multipoles)
+    mom=DistributedMultipoleMoments(multipoles)
     grid=isod_grid_cl(grid)
     # Evaluate the moments
     total_grid, individual_grids=mom.eval_on_grid(grid, ranks=ranks)

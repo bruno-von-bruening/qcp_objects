@@ -17,7 +17,7 @@ def main_par():
     add=par.add_argument
     add("--mom",     help="CamCasp/ORIENT/JSON moment file")
     add("--grid",    help="CamCasp/ORIENT/JSON grid file")
-    add("--ranks",   help="Which ranks to consider")
+    add("--ranks",   default="all_available", help="Which ranks to consider")
     add("-o",'--ofile',   help="Name of outputfile")
     # Parse
     args=par.parse_args()

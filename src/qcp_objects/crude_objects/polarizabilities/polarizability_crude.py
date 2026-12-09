@@ -1,39 +1,19 @@
 from . import *
 from .polarisability_base import list_of_polarizability_tensors, polarizability_tensor
 
-class Pairwise_Polarizabilities_Base(list_of_polarizability_tensors, myModel):
-    #  should execute the init of myModel):
-    # 
-    """
-    Representation: Either list specifying each rank or string indicating all ranks
-    PHYSICAL MEANING: Matrix of Induced mutlipole elements for external multipolar field elements
-    """
-    site_indices:        List[Tuple[int,int]] # Pairs of sites
-    
-    def __init__(self, *args, **kwargs):
-        myModel.__init__(self, *args, **kwargs)
-        list_of_polarizability_tensors.__init__(self, *args, **kwargs)
-    
-# TODO make for both localised and pairwise!
+
+class _SitePolarizabilities(list_of_polarizability_tensors, myModel):
     @classmethod
     @val_call
-    def from_list(cls, tensors: list_of_polarizability_tensors|List[polarizability_tensor],**kwargs):
-        if not isinstance(tensors, list_of_polarizability_tensors):
-            return super().from_list(tensors, **kwargs)
-        else:
-            return super().__init__(**tensors.model_dump(),**kwargs)
+    def from_list(cls, tensors: list_of_polarizability_tensors | List[polarizability_tensor], **kwargs):
+        if isinstance(tensors, list_of_polarizability_tensors):
+            return cls(**tensors.model_dump(exclude={'number_of_elements'}), **kwargs)
+        return super().from_list(tensors, **kwargs)
 
-class Localized_Distributed_Polarizabilities_Base(list_of_polarizability_tensors ,myModel):
-    """ """
+
+class Pairwise_Polarizabilities_Base(_SitePolarizabilities):
+    site_indices: List[Tuple[int, int]]
+
+
+class Localized_Distributed_Polarizabilities_Base(_SitePolarizabilities):
     site_tags: List[str]
-
-    def __init__(self, *args, **kwargs):
-        myModel.__init__(self, *args, **kwargs)
-        list_of_polarizability_tensors.__init__(self, *args, **kwargs)
-    @classmethod
-    @val_call
-    def from_list(cls, tensors: list_of_polarizability_tensors|List[polarizability_tensor],**kwargs):
-        if not isinstance(tensors, list_of_polarizability_tensors):
-            return super().from_list(tensors, **kwargs)
-        else:
-            return super().__init__(**tensors.model_dump(exclude=['number_of_elements']),**kwargs)

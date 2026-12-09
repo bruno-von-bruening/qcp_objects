@@ -19,7 +19,7 @@ class site_helper(myBaseModel):
     ranks_induced   : List[int]
     ranks_field     : List[int]
     freq: float
-    represenation: allowed_representation = 'S'
+    representation: allowed_representation = 'S'
     def __init__(self,format:Literal['pairwise','localised'], *args,**kwargs):
         if len(args)>0:
             assert len(args)==1, f"Only one positional element!"
@@ -72,14 +72,11 @@ class site_helper(myBaseModel):
                     raise Exception(f"Cannot interprete as int: {site_one}, {site_two}\n {line}") from ex
             return dict(site_names=(site_one, site_two))
         def get_site_indices(tag, *args):
-            if len(args) != 1:
-                raise ValueError(f"SITE-INDICES expects 1 arguments, got {len(args)}: {args}")
-            site_one = args
-            try:
-                site_one=int(site_one)
-            except Exception as ex:
-                raise Exception(f"Cannot interprete as int: {site_one}\n {line}") from ex
-            return dict(site_indices=site_one)
+            if len(args) == 1:
+                return dict(site_indices=int(args[0]) - 1)
+            if len(args) == 2:
+                return dict(site_indices=tuple(int(index) - 1 for index in args))
+            raise ValueError(f'SITE-INDICES expects one or two indices, got {args}')
         def get_rank(tag, *args) -> dict:
             vals = list(args)
             if len(vals)==7:
@@ -129,7 +126,7 @@ class site_helper(myBaseModel):
             (idf_site_names, get_site_names, 'site_names'),
             (idf_site_indices, get_site_indices, 'site_indices'),
             (idf_rank, get_rank, 'ranks'),
-            (idf_cart_spher, get_representation, 'represenation'),
+            (idf_cart_spher, get_representation, 'representation'),
             (idf_freq2, get_freq, 'freq'),
         ]
 
@@ -168,8 +165,8 @@ class site_helper(myBaseModel):
             tensor_elements=values,
             induced_ranks=self.ranks_induced,
             field_ranks=self.ranks_field,
-            induced_representation=self.represenation,
-            field_representation=self.represenation,
+            induced_representation=self.representation,
+            field_representation=self.representation,
         )
         pol_tens.check_validity()
         return pol_tens
@@ -199,6 +196,7 @@ class read_isapol_pol_file(file_reader_2):
 
         # There are two file formats for localised and not localised for some reason
         
+        format = expected_format
         if expected_format is None:
             endfile_tags = self.get_line_no(match=r'ENDFILE')
             if len(endfile_tags)==0:
@@ -237,7 +235,6 @@ class read_isapol_pol_file(file_reader_2):
             pol_tens+=[ site.make_pol_tensors(nums) ]
             freqs+=[ site.freq ]
 
-        list_of_pol_tens=list_of_polarizability_tensors.from_list(pol_tens, freqsq=freqs)
         if format==formats.pairwise:
             obj=Pairwise_Polarizabilities_Base.from_list(pol_tens, freqsq=freqs,site_indices=[ x.site_indices for x in sites],)
         else:

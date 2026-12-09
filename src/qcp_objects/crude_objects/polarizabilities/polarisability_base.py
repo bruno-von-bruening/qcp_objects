@@ -266,6 +266,8 @@ class polarizability_tensor(polarizability_tensor):
         return True
     def make_traceless(self):
         # go over blocks
+        if self.induced_representation == 'S':
+            return self.model_copy(deep=True)
         mat=self.matrix
         for j in range(mat.shape[1]):
             vec=mat[:,j]
@@ -281,18 +283,6 @@ class polarizability_tensor(polarizability_tensor):
                         vec[ind+start]-=trace/3
                 elif r==3:
                     warn("Traceless for rank 3 skipped for now")
-                    # for ind in np.indices( 3*[length]):
-                    #     a,b,c=ind
-                    #     if a<=b and b<=c:
-                    #         pass
-                    #     else:
-                    #         ind=triangular_index(a,b,c)
-                    #         # Formula is 
-                    #         vec[ind+start]-= np.linalg.norm([a,b,c])**2 * (
-                    #             (c if a==b else 0)+
-                    #             (b if a==c else 0)+
-                    #             (a if b==c else 0) 
-                    #         )/5
                 elif r==4:
                     warn("Traceless for rank 4 skipped for now")
                 else:
@@ -322,34 +312,26 @@ class list_of_polarizability_tensors(myBaseModel):
     @val_call
     def filter_freqsq(self, filter_values: float | List[float]):
         if not isinstance(filter_values, list): filter_values=[ filter_values]
-        length=len(self.tensor_elements)
+        missing = set(filter_values) - set(self.available_frequencies)
+        if missing:
+            raise ValueError(f'Unavailable frequencies: {sorted(missing)}')
+        indices = [i for i, freq in enumerate(self.freqsq) if freq in filter_values]
+        data = self.model_dump(exclude={'number_of_elements'})
+        for key, values in data.items():
+            if isinstance(values, list):
+                data[key] = [values[i] for i in indices]
+        return type(self)(**data)
 
-        not_found=[ x for x in filter_values if x not in self.available_frequencies]
-        assert len(not_found)==0, f"Following requested frequencies are not vailable {not_found}"
-
-        keys=[ x for x in list_of_polarizability_tensors.model_fields if not x in ['number_of_elements'] ]
-        selection=[ i for i in range(length) if self.freqsq[i] in filter_values ]
-        reduced=dict([ (k,[]) for k in keys])
-
-        data=self.model_dump()
-        for k in ['induced_representation','field_representation']:
-            if isinstance(data[k], str): data[k]=[ data[k] for i in range(length)]
-        for k in keys:
-            try:
-                vals= data[k]
-                reduced[k]+= [vals[i] for i in selection]
-            except Exception as ex: raise Exception(f"{k}: {ex}")
-        
-        return list_of_polarizability_tensors(**reduced)
-    def model_dump(self,**kwargs):
-        dd=super().model_dump(exclude='number_of_elements')
-        dd.update({'number_of_elements': int(self.number_of_elements)})
-        return dd
-    def __init__(self, *args,**kwargs):
-        super().__init__(*args,**kwargs)
-        self.number_of_elements=int(np.sum( np.array(self.tensor_elements).reshape(-1).size ))
-        if len(set(self.induced_representation))==1: self.induced_representation=self.induced_representation[0]
-        if len(set(self.field_representation))==1: self.field_representation=self.field_representation[0]
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.number_of_elements = sum(len(elements) for elements in self.tensor_elements)
+        for key in ('induced_representation', 'field_representation'):
+            values = getattr(self, key)
+            if isinstance(values, list):
+                if len(values) != len(self.tensor_elements):
+                    raise ValueError(f'Expected one {key} per tensor')
+                if len(set(values)) == 1:
+                    setattr(self, key, values[0])
 
     @classmethod
     @val_call
@@ -357,7 +339,7 @@ class list_of_polarizability_tensors(myBaseModel):
         if not tensors:
             raise ValueError("No polarizability_tensor objects provided.")
         # Collect all fields except number_of_elements
-        keys = [k for k in tensors[0].model_fields if k != 'number_of_elements']
+        keys = [k for k in polarizability_tensor.model_fields if k != 'number_of_elements']
         data = {k: [] for k in keys}
         for t in tensors:
             for k in keys:

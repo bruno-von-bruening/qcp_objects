@@ -145,13 +145,9 @@ class molecular_isodensity_grid(molecular_isodensity_grid_data):
             self.units.update({'ENERGY':'kj/mol'})
         if self.units['ENERGY']!='kj/mol':
             raise Exception()
-        if eng_unit in ['CM-1']:
-            conv=1.196266e-2
-        else:
+        if eng_unit != 'CM-1':
             raise Exception()
-        esp_vals= conv* esp_vals 
-
-        return esp_vals
+        return 1.196266e-2 * esp_vals
     
     @validate_call( config=ConfigDict(arbitrary_types_allowed=True) )
     def provide_scalars(self,scalars:mynpar, energy_units: str):

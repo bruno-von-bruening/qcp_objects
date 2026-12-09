@@ -66,23 +66,11 @@ def key_mapper(key):
         return [ mapper[k] for k in key ]
 
 def symmetrize_tensor(di):
-    def get_unique_element(inp:str):
-        if isinstance(inp,str):
-            from itertools import permutations
-            choices = sorted(
-                {''.join(p) for p in permutations(inp)},
-                key=lambda x: list(x)
-            )
-            return choices[0]
+    unique_mapper = {}
+    for key in di:
+        canonical = ''.join(sorted(key))
+        unique_mapper.setdefault(canonical, []).append(key)
 
-
-    unique_mapper={}
-    for k in di.keys():
-        unique_k=get_unique_element(k)
-        if not unique_k in unique_mapper.keys():
-            unique_mapper.update( { unique_k : [] } )
-        unique_mapper[unique_k].append(k)
-    
     new_di={}
     for k, keys in unique_mapper.items():
         vals=[ di[key] for key in keys ]

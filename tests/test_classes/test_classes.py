@@ -14,9 +14,9 @@ def get_dummy_file(file_name, source=qcprop_test_data):
     return dummy_file
 
 def create_multipoles():
-    from qc_objects.objects.properties import multipoles
+    from qcp_objects.objects.properties import DistributedMultipoleMoments
     dummy_file=get_dummy_file('H2.mom')
-    mom=multipoles(dummy_file)
+    mom=DistributedMultipoleMoments(dummy_file)
 
 def create_solution():
     from qc_objects.objects.basis import molecular_radial_basis

@@ -24,7 +24,7 @@ class geometry(geometry_hidden):
             kwargs.update({'units':{'LENGTH':'ANGSTROM'}})
             #self.units['LENGTH']='ANGSTROM'
         elif inp.endswith('.mom'):
-            kwargs=multipoles(inp).return_geom().to_dict()
+            kwargs=DistributedMultipoleMoments(inp).return_geom().to_dict()
             kwargs.update({'units':{'LENGTH':kwargs['length_units']}})
             del kwargs['length_units']
         elif inp.endswith('.sdf'):
@@ -314,7 +314,7 @@ class multipoles_data(myBaseModel):
             raise Exception(f"Maximum rank smaller than 0, something is off")
         return max_rank
 
-class multipoles(multipoles_data):
+class DistributedMultipoleMoments(multipoles_data):
     def flatten_moment(self,mom):
         if isinstance(mom, dict):
             new_mom=[]
@@ -350,10 +350,13 @@ class multipoles(multipoles_data):
         """ Determine list of ranks that will be evaluated """
         do_ranks=[]
 
-        assert [ isinstance(x, type(None)) for x in [lmax,ranks] ].count(True) <2, f"Expect exatecly one argument others are NONE, got: lmax={lmax}, ranks={ranks}"
+        if lmax is not None and ranks is not None:
+            raise ValueError('Provide either lmax or ranks')
         # If nothing provided go with the following
         if lmax is None and ranks is None:
             do_ranks=self.ranks_list
+        if lmax is not None:
+            ranks = f'max{lmax}'
         if ranks is not None:
             if isinstance(ranks, str):
                 if bool(re.fullmatch(r"max[0-9]*",ranks)):
@@ -365,7 +368,7 @@ class multipoles(multipoles_data):
                 else: raise Exception(f"Provided key ranks=\'{ranks}\', which is unkown")
             elif isinstance(ranks, (list, np.ndarray)):
                 do_ranks=[]
-                for the_set in self.rank_list:
+                for the_set in self.ranks_list:
                     if not all([x in the_set for x in ranks]):
                         print(f"Warning: requested ranks ({ranks}) are not supported by available ranks ({the_set})")
                     do_ranks.append([x for x in the_set if x in ranks])
@@ -402,13 +405,16 @@ class multipoles(multipoles_data):
         
         ranks_to_sites, ranks_to_do=self.which_ranks_evaluate(lmax=lmax, ranks=ranks)
 
-        eval_points=grid.vertices
+        to_bohr = {'BOHR': 1.0, 'ANGSTROM': ANGSTROM_TO_BOHR,
+                   'ANG': ANGSTROM_TO_BOHR, 'Å': ANGSTROM_TO_BOHR, 'ÅNGSTRÖM': ANGSTROM_TO_BOHR}
+        eval_points = grid.vertices * to_bohr[grid.length_units.strip().upper()]
+        coordinates = self.atom_coordinates * to_bohr[self.length_units]
         
         mol_esp={} # list of every atomic contribution to grid
         for r, site_mask in ranks_to_sites.items():
             rk_tag=self.tag_to_rank[r]
             at_map=[]
-            for coor, mom in [ (self.atom_coordinates[i], self.site_dmp_di[i]) for i in site_mask]:
+            for coor, mom in [ (coordinates[i], self.site_dmp_di[i]) for i in site_mask]:
                 if rk_tag in mom.keys():
                     mom_cmp=mom[rk_tag]
                     vectors=eval_points-coor
@@ -509,3 +515,6 @@ class multipoles(multipoles_data):
                 ar=self.flatten_moment(ar)
                 new_array.append(rotate_multipoles().rotate_quick(ar))
             return new_array
+
+
+multipoles = DistributedMultipoleMoments

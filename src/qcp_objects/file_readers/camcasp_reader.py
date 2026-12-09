@@ -271,6 +271,8 @@ class read_mom_file(file_reader):
         file_reader.__init__(self,inp_fi)
         try:
             self.extract_data()
+        except ValueError as ex:
+            raise ValueError(f'Cannot read data from {inp_fi}: {ex}') from ex
         except Exception as ex:
             raise Exception(f"Cannot read data from {inp_fi}:") from ex
     def extract_data(self):
@@ -279,7 +281,7 @@ class read_mom_file(file_reader):
         empty_lines=self.get_line_no(match=r'[ -]*', fullmatch=True)
         empty_lines+=self.get_line_no(match='', fullmatch=True)
         empty_lines=sorted( list(set(empty_lines)) )
-        atom_lines=self.get_line_no(match=r'[A-Z][a-z]?[_]?[0-9]* ', fullmatch=False)
+        atom_lines=self.get_line_no(match=r'^\s*\S+\s+.*\brank\s+-?\d+\b', case_sensitive=False)
         if len(atom_lines)<1:
             raise Exception(f"Atom lines not found\n{self.input_file}")
 
@@ -382,20 +384,12 @@ class read_mom_file(file_reader):
             # Get the moments
             if len(atom)<2:
                 raise Exception(f"No line for moments (atom block ends after one line)\n{atom}")
-            # Get the moments as list of components
-            try:
-                moment_line=[ x[1].strip() for x in atom[1:] ]
-                moment_line=[ x.split('!')[0] for x in moment_line ]
-                moment_line=' '.join(moment_line).split()
-                moment_comps=[ float(x) for x in moment_line ]
-                moment_comps=np.array(moment_comps)
-            except Exception as e:
-                raise Exception(f"Could not read line:\n{atom[1:]}\n{e}")
-            # Split the moments
-            supposed_length_for_sph_rep=(rank+1)**2
-            if len(moment_comps)!=supposed_length_for_sph_rep:
-                print(f"Expected length of moment components as {supposed_length_for_sph_rep}, got: {len(moment_comps)}"+
-                        "\n{}".format('\n'.join([x[1] for x in atom])))
+            tokens = ' '.join(line for _, line in atom[1:]).replace('=', ' ').split()
+            moment_comps = np.asarray(tokens, dtype=float)
+            expected = (rank + 1) ** 2
+            if rank < 0 or len(moment_comps) != expected:
+                raise ValueError(f'{atom_data_line}: expected {expected} spherical components '
+                                 f'through rank {rank}, got {len(moment_comps)}')
             start=0
             mom_di={}
             if rank>4:
@@ -406,7 +400,7 @@ class read_mom_file(file_reader):
                     raise Exception(f"Did not find key {n} in {self.tag_to_rank}")
                 k=self.tag_to_rank[n]
                 end=start+(n+1)*2-1
-                mom_di.update({k: np.array(moment_comps[start:end]) }) # *conversion**n })
+                mom_di.update({k: np.array(moment_comps[start:end]) })
                 start=end
 
 
@@ -433,7 +427,7 @@ class read_isapol_pair_file(BaseModel,file_reader):
     freq2: List[float]
     def __init__(self,*args,**kwargs):
         assert len(args)==1, f"expected exactely on positional argument (a file)"
-        the_file=args[0]
+        the_file=os.fspath(args[0])
         assert os.path.isfile(the_file), f"Not a file:\n{the_file}"
         assert the_file.lower().endswith('.pol'), f"expected .pol exentsion, got: {the_file}"
 
