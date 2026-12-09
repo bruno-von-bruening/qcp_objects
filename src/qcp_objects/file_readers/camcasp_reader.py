@@ -1,5 +1,6 @@
 from . import *
 from .file_readers import file_reader
+from qcp_objects.config.units import conversion_factor
 
 class camcasp_file_reader(file_reader):
     comtag='!'
@@ -255,18 +256,13 @@ class read_mom_file(file_reader):
     comtag=['!']
     dic={}
     _internal_length_units='BOHR'
-    _ANG_TO_BOHR=1.8897259886
     length_units="BOHR" 
     input_length_units="BOHR" 
     atom_types=None
     atom_coordinates=None
     site_dmp_di=None
-    def get_conversion_factor(self,start,target):
-        if start==target:
-            return 1
-        elif start=='ANGSTROM' and target=='BOHR':
-            return self._ANG_TO_BOHR
-        else: raise NotImplementedError()
+    def get_conversion_factor(self, start, target):
+        return conversion_factor(start, target)
     def __init__(self,inp_fi):
         file_reader.__init__(self,inp_fi)
         try:

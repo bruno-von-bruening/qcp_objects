@@ -1,5 +1,6 @@
 from . import *
 from .grids import molecular_isodensity_grid
+from qcp_objects.config.units import Unit, conversion_factor
 import copy
 from typing import Literal
 from qcp_objects.file_readers.camcasp_reader import read_mom_file
@@ -49,7 +50,7 @@ class rotate_multipoles():
         pass
     def rotate_quick(self, array):
 
-        BOHR_TO_ANGSTROM = 1./0.52917721067
+        length_factor = conversion_factor(Unit.ANGSTROM, Unit.BOHR)
         matrices=type(self).get_mat_sph_to_crt_stone()
         assert any([len(array)==x**2 for x in range(1,10)])
         max_rank, ranges=self.get_min_rank(array)
@@ -61,7 +62,7 @@ class rotate_multipoles():
             sub_vec=np.array([ array[x] for x in range(*ranges[i]) ])
             mat=matrices[i]
             assert mat.shape[1]==len(sub_vec), f"{mat.shape} {len(sub_vec)}"
-            cart_vec=np.matmul(mat, sub_vec)*BOHR_TO_ANGSTROM**i
+            cart_vec = np.matmul(mat, sub_vec) * length_factor ** i
             return_array.append(cart_vec)
         flat_array=[]
         for x in return_array:
@@ -279,7 +280,6 @@ class multipoles_data(myBaseModel):
     tag_to_rank: dict
     output_file: str = None
     input_file: str
-    _au_to_kj_mol=2625.49963947
     length_units: Literal[tuple(allowed_length_units)]='BOHR'
     @property
     def ranks_list(self):
@@ -405,10 +405,9 @@ class DistributedMultipoleMoments(multipoles_data):
         
         ranks_to_sites, ranks_to_do=self.which_ranks_evaluate(lmax=lmax, ranks=ranks)
 
-        to_bohr = {'BOHR': 1.0, 'ANGSTROM': ANGSTROM_TO_BOHR,
-                   'ANG': ANGSTROM_TO_BOHR, 'Å': ANGSTROM_TO_BOHR, 'ÅNGSTRÖM': ANGSTROM_TO_BOHR}
-        eval_points = grid.vertices * to_bohr[grid.length_units.strip().upper()]
-        coordinates = self.atom_coordinates * to_bohr[self.length_units]
+        eval_points = grid.vertices * conversion_factor(grid.length_units, Unit.BOHR)
+        coordinates = self.atom_coordinates * conversion_factor(self.length_units, Unit.BOHR)
+        energy_factor = conversion_factor(Unit.HARTREE, Unit.KJ_MOL)
         
         mol_esp={} # list of every atomic contribution to grid
         for r, site_mask in ranks_to_sites.items():
@@ -422,7 +421,7 @@ class DistributedMultipoleMoments(multipoles_data):
                     if mom_cmp.shape!=T_mat[:,0].shape:
                         raise Exception(F"Uneqal first dimension between moments and T matrix")
 
-                    new_scalars=self._au_to_kj_mol*np.matmul(mom_cmp,T_mat)
+                    new_scalars = energy_factor * np.matmul(mom_cmp, T_mat)
                     #new_map=grid.provide_scalars( new_scalars)
                     at_map.append(new_scalars)
                 else:

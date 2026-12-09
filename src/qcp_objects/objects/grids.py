@@ -1,5 +1,6 @@
 # Interaction maps
 from . import *
+from qcp_objects.config.units import WAVENUMBER_TO_KJ_MOL
 
 from qcp_objects.util.util import load_json
 from qcp_objects.util.import_helper import myBaseModel
@@ -147,7 +148,7 @@ class molecular_isodensity_grid(molecular_isodensity_grid_data):
             raise Exception()
         if eng_unit != 'CM-1':
             raise Exception()
-        return 1.196266e-2 * esp_vals
+        return WAVENUMBER_TO_KJ_MOL * esp_vals
     
     @validate_call( config=ConfigDict(arbitrary_types_allowed=True) )
     def provide_scalars(self,scalars:mynpar, energy_units: str):

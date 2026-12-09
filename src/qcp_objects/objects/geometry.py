@@ -1,4 +1,5 @@
 from . import *
+from qcp_objects.config.units import conversion_factor
 
 log=logging.getLogger(__name__)
 from warnings import warn
@@ -103,7 +104,8 @@ class geometry_hidden(myBaseModel):
         coordinates=kwargs['coordinates']
         del kwargs['coordinates']
         super().__init__(**kwargs)
-        self._coordinates=np.array(coordinates)/self.internal_to_external_unit('LENGTH',self.units.LENGTH)
+        to_internal = conversion_factor(self.units.LENGTH, self._internal_units.LENGTH)
+        self._coordinates = np.array(coordinates) * to_internal
     def model_dump(self):
         dic=super().model_dump()
         dic['coordinates']=self.coordinates.tolist()
@@ -116,33 +118,10 @@ class geometry_hidden(myBaseModel):
 class geometry_hidden(geometry_hidden):
         
     def internal_to_external_unit(self, key, input_unit=None):
-        ''' Return conversion factor for given unit '''
-        
-        internal_units=self._internal_units.model_dump()
-        external_units=self.units.model_dump()
-        if not key in internal_units.keys():
-            raise Exception()
-        if not key in external_units.keys():
-            raise Exception()
-        internal_unit, output_unit= internal_units[key], external_units[key]
-        
-        #setattr(self.units,key,None) # Set this explicitly before requesting output, to make things clear!
-        
-        def unit_val(unit_key):
-            # Values in au
-            if unit_key.upper() in ["BOHR"]:
-                ret_unit=1.
-            elif unit_key.upper() in ['ANGSTROM','ANG']:
-                ret_unit=ANGSTROM_TO_BOHR
-            else:
-                raise Exception(f"Unkown unit key: {unit_key}")
-            return ret_unit
-
-        internal_unit_val=unit_val(internal_unit)
-        output_unit_val=unit_val(output_unit)
-    
-        conversion_factor= internal_unit_val/output_unit_val
-        return conversion_factor
+        """Return the factor from the stored unit to the configured output unit."""
+        internal_unit = self._internal_units.model_dump()[key]
+        output_unit = self.units.model_dump()[key]
+        return conversion_factor(internal_unit, output_unit)
 
     def connec(self):
         def get_rdkit_mol():
