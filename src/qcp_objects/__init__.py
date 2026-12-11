@@ -1,5 +1,6 @@
 
 from qcp_objects.util.import_helper import *
+from qcp_objects.config import MAX_RANK
 
 
 try:

@@ -7,6 +7,7 @@ from itertools import combinations_with_replacement, product
 import numpy as np
 from pydantic import Field
 
+from qcp_objects.config import MAX_RANK
 from qcp_objects.util.import_helper import myBaseModel
 
 
@@ -15,14 +16,13 @@ class CartesianComponentOrder(str, Enum):
 
     LOWER_TRIANGULAR = 'lower_triangular'
     UPPER_TRIANGULAR = 'upper_triangular'
-    DIAGONAL_FIRST = 'diagonal_first'
+    STONE = 'stone'
 
     def labels(self, rank: int) -> tuple[str, ...]:
-        """Return the component labels in vector order, from charge through rank 4."""
-        try:
-            labels = _COMPONENT_LABELS[self][rank]
-        except KeyError:
-            raise ValueError(f'Expected a multipole rank from 0 through 4, got {rank}') from None
+        """Return the component labels in vector order, from charge through MAX_RANK."""
+        if rank not in range(MAX_RANK + 1):
+            raise ValueError(f'Expected a multipole rank from 0 through {MAX_RANK}, got {rank}')
+        labels = _COMPONENT_LABELS[self][rank]
         # Verify the hardcoded sequence for the requested rank on every call.
         if labels != _generate_component_labels(self, int(rank)):
             raise ValueError(f'Hardcoded Cartesian labels differ from generated labels for '
@@ -46,6 +46,9 @@ _COMPONENT_LABELS = {
         3: ('xxx', 'xxy', 'xyy', 'yyy', 'xxz', 'xyz', 'yyz', 'xzz', 'yzz', 'zzz'),
         4: ('xxxx', 'xxxy', 'xxyy', 'xyyy', 'yyyy',
             'xxxz', 'xxyz', 'xyyz', 'yyyz', 'xxzz', 'xyzz', 'yyzz', 'xzzz', 'yzzz', 'zzzz'),
+        5: ('xxxxx', 'xxxxy', 'xxxyy', 'xxyyy', 'xyyyy', 'yyyyy', 'xxxxz',
+            'xxxyz', 'xxyyz', 'xyyyz', 'yyyyz', 'xxxzz', 'xxyzz', 'xyyzz',
+            'yyyzz', 'xxzzz', 'xyzzz', 'yyzzz', 'xzzzz', 'yzzzz', 'zzzzz'),
     },
     CartesianComponentOrder.UPPER_TRIANGULAR: {
         0: ('0',),
@@ -54,22 +57,32 @@ _COMPONENT_LABELS = {
         3: ('xxx', 'xxy', 'xxz', 'xyy', 'xyz', 'xzz', 'yyy', 'yyz', 'yzz', 'zzz'),
         4: ('xxxx', 'xxxy', 'xxxz', 'xxyy', 'xxyz', 'xxzz', 'xyyy', 'xyyz',
             'xyzz', 'xzzz', 'yyyy', 'yyyz', 'yyzz', 'yzzz', 'zzzz'),
+        5: ('xxxxx', 'xxxxy', 'xxxxz', 'xxxyy', 'xxxyz', 'xxxzz', 'xxyyy',
+            'xxyyz', 'xxyzz', 'xxzzz', 'xyyyy', 'xyyyz', 'xyyzz', 'xyzzz',
+            'xzzzz', 'yyyyy', 'yyyyz', 'yyyzz', 'yyzzz', 'yzzzz', 'zzzzz'),
     },
-    # The GDMA table lists the diagonals first at rank 2.
-    CartesianComponentOrder.DIAGONAL_FIRST: {
+    # Stone GDMA manual, Table 2, gives these row orders for ranks 1–4.
+    # Rank 5 extends the lower-triangular sequence used there for ranks 3–4.
+    CartesianComponentOrder.STONE: {
         0: ('0',),
-        1: ('x', 'y', 'z'),
+        1: ('z', 'x', 'y'),
         2: ('xx', 'yy', 'zz', 'xy', 'xz', 'yz'),
         3: ('xxx', 'xxy', 'xyy', 'yyy', 'xxz', 'xyz', 'yyz', 'xzz', 'yzz', 'zzz'),
         4: ('xxxx', 'xxxy', 'xxyy', 'xyyy', 'yyyy',
             'xxxz', 'xxyz', 'xyyz', 'yyyz', 'xxzz', 'xyzz', 'yyzz', 'xzzz', 'yzzz', 'zzzz'),
+        5: ('xxxxx', 'xxxxy', 'xxxyy', 'xxyyy', 'xyyyy', 'yyyyy', 'xxxxz',
+            'xxxyz', 'xxyyz', 'xyyyz', 'yyyyz', 'xxxzz', 'xxyzz', 'xyyzz',
+            'yyyzz', 'xxzzz', 'xyzzz', 'yyzzz', 'xzzzz', 'yzzzz', 'zzzzz'),
     },
 }
 
 
 def _generate_component_labels(order, rank):
     labels = [''.join(indices) or '0' for indices in combinations_with_replacement('xyz', rank)]
-    if order is CartesianComponentOrder.DIAGONAL_FIRST and rank == 2:
+    if order is CartesianComponentOrder.STONE and rank == 1:
+        # Q10, Q11c, Q11s are the z, x, y dipole components.
+        return ('z', 'x', 'y')
+    if order is CartesianComponentOrder.STONE and rank == 2:
         # Keep the three diagonal terms before the mixed terms.
         labels.sort(key=lambda label: label[0] != label[1])
     elif order is not CartesianComponentOrder.UPPER_TRIANGULAR:
@@ -79,7 +92,7 @@ def _generate_component_labels(order, rank):
 
 def test_component_labels_match_generated_orderings():
     for order in CartesianComponentOrder:
-        for rank in range(5):
+        for rank in range(MAX_RANK + 1):
             order.labels(rank)
 
 
@@ -93,6 +106,11 @@ _PERMUTATION_WEIGHTS = {
     4: {'xxxx': 1, 'xxxy': 4, 'xxyy': 6, 'xyyy': 4, 'yyyy': 1,
         'xxxz': 4, 'xxyz': 12, 'xyyz': 12, 'yyyz': 4, 'xxzz': 6,
         'xyzz': 12, 'yyzz': 6, 'xzzz': 4, 'yzzz': 4, 'zzzz': 1},
+    5: {'xxxxx': 1, 'xxxxy': 5, 'xxxyy': 10, 'xxyyy': 10, 'xyyyy': 5,
+        'yyyyy': 1, 'xxxxz': 5, 'xxxyz': 20, 'xxyyz': 30, 'xyyyz': 20,
+        'yyyyz': 5, 'xxxzz': 10, 'xxyzz': 30, 'xyyzz': 30, 'yyyzz': 10,
+        'xxzzz': 10, 'xyzzz': 20, 'yyzzz': 10, 'xzzzz': 5, 'yzzzz': 5,
+        'zzzzz': 1},
 }
 
 
@@ -133,7 +151,7 @@ def commute_cartesian_components(values, rank, *, source, target=DEFAULT_ORDERIN
 
 
 def test_weight_matrices_match_permutation_counts():
-    for rank in range(5):
+    for rank in range(MAX_RANK + 1):
         counts = _count_permutations(rank)
         for order in CartesianComponentOrder:
             expected = [counts[label] for label in order.labels(rank)]
@@ -144,4 +162,4 @@ def test_weight_matrices_match_permutation_counts():
 if __name__ == '__main__':
     test_component_labels_match_generated_orderings()
     test_weight_matrices_match_permutation_counts()
-    print('Verified permutation weights for ranks 0–4 in all three Cartesian orderings.')
+    print(f'Verified permutation weights for ranks 0–{MAX_RANK} in all three Cartesian orderings.')

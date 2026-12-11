@@ -3,7 +3,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from qcp_objects.objects.properties import DistributedMultipoleMoments, MolecularMultipoleMoments, rotate_multipoles
+from qcp_objects.objects.properties import DistributedMultipoleMoments, MolecularMultipoleMoments, convert_multipoles
 from qcp_objects.convention.multipolar_ordering import (
     CartesianComponentOrder,
     DEFAULT_ORDERING,
@@ -15,12 +15,12 @@ from qcp_objects.math_objects.multipoles import triangular_index
 
 
 @pytest.mark.parametrize('rank,spherical,cartesian', [
-    (0, 1, 1), (1, 3, 3), (2, 5, 6), (3, 7, 10), (4, 9, 15),
+    (0, 1, 1), (1, 3, 3), (2, 5, 6), (3, 7, 10), (4, 9, 15), (5, 11, 21),
 ])
 def test_conversion_component_counts(rank, spherical, cartesian):
     for convert, count, output_count in [
-        (rotate_multipoles.spherical_to_cartesian, spherical, cartesian),
-        (rotate_multipoles.cartesian_to_spherical, cartesian, spherical),
+        (convert_multipoles.spherical_to_cartesian, spherical, cartesian),
+        (convert_multipoles.cartesian_to_spherical, cartesian, spherical),
     ]:
         assert convert(rank, np.zeros(count)).shape == (output_count,)
         for wrong in (count - 1, count + 1):
@@ -85,23 +85,23 @@ def test_distributed_multipoles_preserve_cartesian_trace_in_json(tmp_path):
 
 def test_lower_triangle_matches_molecular_indices():
     assert DEFAULT_ORDERING is CartesianComponentOrder.LOWER_TRIANGULAR
-    for rank in range(1, 5):
+    for rank in range(1, 6):
         for index, label in enumerate(DEFAULT_ORDERING.labels(rank)):
             assert index == triangular_index(*['xyz'.index(axis) for axis in reversed(label)])
 
 
 @pytest.mark.parametrize('order', list(CartesianComponentOrder))
 def test_ordered_cartesian_conversion_and_json(order, tmp_path):
-    raw = rotate_multipoles.get_mat_sph_to_crt_stone(ordering=CartesianComponentOrder.DIAGONAL_FIRST)
-    matrices = rotate_multipoles.get_mat_spherical_to_crt_stone(ordering=order.value)
+    raw = convert_multipoles.get_mat_sph_to_crt_stone(ordering=CartesianComponentOrder.STONE)
+    matrices = convert_multipoles.get_mat_spherical_to_crt_stone(ordering=order.value)
     for rank, basis in enumerate(raw):
-        source = CartesianComponentOrder.DIAGONAL_FIRST.labels(rank)
+        source = CartesianComponentOrder.STONE.labels(rank)
         indices = [source.index(label) for label in order.labels(rank)]
         sphere = np.eye(2 * rank + 1)
-        cart = rotate_multipoles.spherical_to_cartesian(rank, sphere, ordering=order)
+        cart = convert_multipoles.spherical_to_cartesian(rank, sphere, ordering=order)
         np.testing.assert_allclose(cart, basis[indices])
         np.testing.assert_array_equal(matrices[rank], basis[indices])
-        np.testing.assert_allclose(rotate_multipoles.cartesian_to_spherical(rank, cart, ordering=order),
+        np.testing.assert_allclose(convert_multipoles.cartesian_to_spherical(rank, cart, ordering=order),
                                    sphere, atol=1e-14)
     values = [float(label == 'zz') for label in order.labels(2)]
     model = DistributedMultipoleMoments(atom_types=['H'], atom_coordinates=[[0, 0, 0]],
@@ -113,12 +113,23 @@ def test_ordered_cartesian_conversion_and_json(order, tmp_path):
     np.testing.assert_allclose(restored.spherical_moments[0]['qad'], [2/3, 0, 0, 0, 0], atol=1e-14)
 
 
+def test_dipole_packing_matches_stone_gdma_table():
+    # Q10 = mu_z, Q11c = mu_x, Q11s = mu_y.
+    spherical = [30, 10, 20]
+    for order in CartesianComponentOrder:
+        expected = [30, 10, 20] if order is CartesianComponentOrder.STONE else [10, 20, 30]
+        packed = convert_multipoles.spherical_to_cartesian(1, spherical, ordering=order)
+        np.testing.assert_array_equal(packed, expected)
+        np.testing.assert_array_equal(convert_multipoles.cartesian_to_spherical(1, expected, ordering=order),
+                                      spherical)
+
+
 def test_commute_cartesian_matrix_columns():
     values = np.arange(12).reshape(2, 6)
-    lower = commute_cartesian_components(values, 2, axis=1, source='diagonal_first')
+    lower = commute_cartesian_components(values, 2, axis=1, source='stone')
     np.testing.assert_array_equal(lower, values[:, [0, 3, 1, 4, 5, 2]])
     original = commute_cartesian_components(lower, 2, axis=1, source='lower_triangular',
-                                            target='diagonal_first')
+                                            target='stone')
     np.testing.assert_array_equal(original, values)
 
 
@@ -234,7 +245,7 @@ def test_cartesian_pol_file_keeps_input_order(tmp_path, pairwise):
         end = 'ENDFILE'
     path = tmp_path / 'site.pol'
     path.write_text(f'{header} CARTSPHER C FREQ2 0\n' + ' '.join(map(str, range(36))) + f'\n{end}\n')
-    order = CartesianComponentOrder.DIAGONAL_FIRST
+    order = CartesianComponentOrder.STONE
     collection = read_isapol_pol_file(str(path)).read_file(ordering=order)
     if pairwise:
         assert collection.site_indices == [(0, 1)]
@@ -257,9 +268,40 @@ def test_collection_preserves_mixed_orders_and_sizes():
     from qcp_objects.objects.properties import Pairwise_Polarizabilities
 
     a = polarizability_tensor({'xz@xx': 17}, ordering='upper_triangular')
-    b = polarizability_tensor({'0@0': 3}, ordering='diagonal_first')
+    b = polarizability_tensor({'0@0': 3}, ordering='stone')
     tensors = Pairwise_Polarizabilities.from_list([a, b], site_indices=[(0, 0), (1, 2)], freq2=[0, 1])
     assert tensors.split_to_centers() == [a, b]
     subset = tensors.filter_freq2(1)
     assert subset.freq2 == [1] and subset.site_indices == [(1, 2)]
     assert subset.split_to_centers() == [b]
+
+
+def test_gdma_rank_five_round_trip(tmp_path):
+    path = Path(__file__).resolve().parents[1] / 'data' / 'water_gdma_rank5.mom'
+    # Read the reference numbers independently of the MOM parser and its rank tags.
+    blocks = path.read_text().strip().split('\n\n')[1:]
+    expected = np.array([[float(token) for line in block.splitlines()[1:] for token in line.split()]
+                         for block in blocks])
+    assert expected.shape == (3, 36)
+    moments = DistributedMultipoleMoments(path)
+    assert moments.atom_types == ['O', 'H', 'H']
+    assert moments.ranks_list == [list(range(6))] * 3
+    assert all(np.any(site['32p']) for site in moments.spherical_moments)
+    output = tmp_path / 'roundtrip.mom'
+    moments.write_orient_moment_file(output)
+    json_path = tmp_path / 'moments.json'
+    json_path.write_text(moments.model_dump_json())
+    for model in (moments, DistributedMultipoleMoments(output), DistributedMultipoleMoments(json_path)):
+        np.testing.assert_array_equal(model.to_dict()['moments'], expected)
+        np.testing.assert_array_equal(model.atom_coordinates, moments.atom_coordinates)
+
+
+def test_labeled_molecular_rank_five_export(tmp_path):
+    components = np.arange(1, 12) * np.pi
+    molecule = MolecularMultipoleMoments(ranks=[5], representation='S', tensor_elements=components,
+                                        symmetrized=True, expansion_center=(0, 0, 0))
+    path = tmp_path / 'labeled.mom'
+    with pytest.warns(UserWarning, match='omitted intermediate ranks'):
+        molecule.write_orient_moment_file(output_file=path)
+    assert 'Q55s =' in path.read_text()
+    np.testing.assert_array_equal(DistributedMultipoleMoments(path).spherical_moments[0]['32p'], components)

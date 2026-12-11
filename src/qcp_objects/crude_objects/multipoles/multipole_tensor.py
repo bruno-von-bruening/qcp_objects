@@ -1,6 +1,7 @@
 import warnings
 
 from . import *
+from qcp_objects.config import MAX_RANK
 from qcp_objects.math_objects import allowed_representation
 from qcp_objects.convention.multipolar_ordering import CartesianComponentOrder, DEFAULT_ORDERING, OrderedCartesianModel
 from qcp_objects.math_objects.multipoles import num_elements_per_rank
@@ -106,14 +107,14 @@ class molecular_multipoles_base(OrderedCartesianModel):
         return [(start, stop) for _, _, start, stop in self._rank_blocks()]
 
     def write_orient_moment_file(self, expansion_center=None, output_file='mom_dummy.mom', *, expansion_centers=None):
-        from qcp_objects.objects.properties import custom_mtp_mom_file, rotate_multipoles
+        from qcp_objects.objects.properties import custom_mtp_mom_file, convert_multipoles
 
         symmetries = self.symmetrized if isinstance(self.symmetrized, list) else [self.symmetrized]
         if not all(symmetries):
             raise NotImplementedError('ORIENT export requires symmetric multipoles')
 
-        if not self.ranks or any(rank not in range(5) for rank in self.ranks):
-            raise ValueError('The .mom writer supports ranks 0 through 4; supply at least one rank')
+        if not self.ranks or any(rank not in range(MAX_RANK + 1) for rank in self.ranks):
+            raise ValueError(f'The .mom writer supports ranks 0 through {MAX_RANK}; supply at least one rank')
         if len(set(self.ranks)) != len(self.ranks):
             raise ValueError('Each multipole rank may appear only once')
         missing = sorted(set(range(1, max(self.ranks))) - set(self.ranks))
@@ -124,7 +125,7 @@ class molecular_multipoles_base(OrderedCartesianModel):
         for rank, rep, start, stop in self._rank_blocks():
             components = self.tensor_elements[start:stop]
             if rep == 'C':
-                components = rotate_multipoles.cartesian_to_spherical(
+                components = convert_multipoles.cartesian_to_spherical(
                     rank, components, ordering=self.ordering)
             moments[rank] = components
         if expansion_centers is not None:

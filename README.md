@@ -31,10 +31,12 @@ index. For example, at rank 3 the first group is `xxx`, the next is
 | --- | --- | --- |
 | `lower_triangular` | `xx, xy, yy, xz, yz, zz` | Compare labels from right to left, with `x < y < z`. |
 | `upper_triangular` | `xx, xy, xz, yy, yz, zz` | Compare labels from left to right, with `x < y < z`. |
-| `diagonal_first` | `xx, yy, zz, xy, xz, yz` | Ranks 3 and 4 use the lower-triangular sequence. |
+| `stone` | `xx, yy, zz, xy, xz, yz` | Ranks 3–4 follow the lower-triangular sequence in Stone’s table. Rank 5 extends that sequence. |
 
-All three schemes use one charge component at rank 0 and `x, y, z` at rank 1.
-The choice applies to packed symmetric Cartesian components through rank 4.
+The `stone` packing follows the Cartesian row order at ranks 1–4 in [Stone’s GDMA manual, Table 2](https://www-stone.ch.cam.ac.uk/documentation/gdma/manual.pdf#page=6). The table ends at rank 4.
+
+All three schemes use one charge component at rank 0. At rank 1, `stone` packs dipoles as `z, x, y` (Q10, Q11c, Q11s). The triangular schemes use `x, y, z`. Site coordinates use `x, y, z` for every scheme.
+The choice applies to packed symmetric Cartesian components through rank 5. Rank 5 uses the site tag `32p` and has 11 Stone spherical or 21 packed Cartesian components.
 ORIENT `.mom` files use Stone spherical components, whose order is fixed.
 
 - `DistributedMultipoleMoments` and `MolecularMultipoleMoments` accept
@@ -46,9 +48,8 @@ ORIENT `.mom` files use Stone spherical components, whose order is fixed.
   and field axes. For example, `xy@zz` selects the induced `xy` row and the
   field `zz` column. Localized and pairwise collections retain the order of
   each tensor when splitting by site or filtering by frequency.
-- `rotate_multipoles` accepts `ordering=` on its Cartesian conversions and
-  both Stone matrix accessors. To reproduce the former default of
-  `get_mat_sph_to_crt_stone()`, pass `ordering="diagonal_first"`.
+- `convert_multipoles` accepts `ordering=` on its Cartesian conversions and
+  both Stone matrix accessors. Pass `ordering="stone"` for Cartesian rows in Stone’s table order.
 
 You can inspect component labels and repack an existing vector as follows.
 

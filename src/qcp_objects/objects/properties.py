@@ -1,9 +1,11 @@
 from . import *
 from .grids import molecular_isodensity_grid
-from qcp_objects.config.units import Unit, conversion_factor
+from qcp_objects.config import MAX_RANK
+from qcp_objects.config.units import LengthUnit, Unit, conversion_factor
 import copy
 from functools import lru_cache
-from math import isqrt
+from itertools import product
+from math import comb, factorial, isqrt
 from pydantic import PrivateAttr, model_serializer
 from typing import Literal
 from qcp_objects.file_readers.camcasp_reader import read_mom_file
@@ -14,7 +16,11 @@ from qcp_objects.convention.multipolar_ordering import (
     commute_cartesian_components,
     get_cartesian_degeneracies,
 )
-from qcp_objects.math_objects.multipoles import num_elements_per_rank, orient_component_labels
+from qcp_objects.math_objects.multipoles import (
+    num_elements_per_rank,
+    orient_component_labels,
+    translate_and_sum_cartesian_moments,
+)
 from qcp_objects.objects.polarisabilities.polarisability import polarizability_tensor
 
 
@@ -51,7 +57,11 @@ class geometry(geometry_hidden):
 
 
 
-class rotate_multipoles():
+# Rank-l Stone Cartesian moments scale primitive traceless tensors by (2l-1)!! / l!.
+_STONE_CARTESIAN_SCALE = (1, 1, 3 / 2, 5 / 2, 35 / 8, 63 / 8)
+
+
+class convert_multipoles:
     """Convert between Stone spherical moments and ordered Cartesian components."""
     # Slow version for a quick one 
     def __init__(self, input_format=None, output_format=None):
@@ -72,7 +82,7 @@ class rotate_multipoles():
 
     @classmethod
     def _convert_rank(cls, rank, components, representation, ordering):
-        """Convert moments of a single rank (0–4), preserving their units.
+        """Convert moments of a single rank up to MAX_RANK, preserving their units.
 
         With spherical input ('S'), return packed Cartesian components in the
         given ordering. With Cartesian input ('C'), read that ordering and
@@ -82,8 +92,8 @@ class rotate_multipoles():
         For rank l, n is 2*l + 1 for spherical input and (l+1)*(l+2)//2 for
         packed Cartesian input. The output uses the same component axis.
         """
-        if rank not in range(5):
-            raise ValueError(f'Stone conversions support ranks 0 through 4, got {rank}')
+        if rank not in range(MAX_RANK + 1):
+            raise ValueError(f'Stone conversions support ranks 0 through {MAX_RANK}, got {rank}')
         expected = num_elements_per_rank(rank, representation, symm=True)
         values = np.asarray(components)
         # For matrix inputs each column is a separate moment vector.
@@ -116,7 +126,7 @@ class rotate_multipoles():
         return result
 
     def get_min_rank(self, array):
-        levels=[ 2*n+1 for n in range(10) ]
+        levels=[ 2*n+1 for n in range(MAX_RANK + 1) ]
         lev_ind=[ sum(levels[:i+1]) for i,lev in enumerate(levels) ]
         ranges=[ (lev_ind[i],lev_ind[i+1]) for i in range(len(levels)-1)]
         ranges=[ (x[0],x[1]) for x in ranges]
@@ -138,7 +148,7 @@ class rotate_multipoles():
     def get_mat_spherical_to_crt_stone(cls, *, ordering=DEFAULT_ORDERING):
         """ Provides Matrices to convert spherical representation to cartesian representation in stones definition for a given multipolar rank
         see Theory of Intermolecular Forces, Stone, Second Edition (2013), p.287
-        Return a list of matrices, one for each rank from monopoles to hexadecapoles.
+        Return a list of matrices, one for each supported rank.
         The ordering keyword selects the Cartesian rows. Columns use Stone spherical order.
 
         The transformtation is achieved by implementing the equations in previously mentioned book chapter.
@@ -153,7 +163,7 @@ class rotate_multipoles():
             return vector ( #2(n+1)+1 )[i]
             Purpose is describing multipole levels as matrix rows (square matrix for every rank)"""
             # Size per level
-            levels=[ 2*n+1 for n in range(10) ]
+            levels=[ 2*n+1 for n in range(MAX_RANK + 1) ]
             # End of every level
             lev_starts=[0]+[ sum(levels[:i+1]) for i,lev in enumerate(levels) ]
 
@@ -259,7 +269,7 @@ class rotate_multipoles():
             q00
         ])
         dipos=np.array([
-            x, y, z,
+            z, x, y,
         ])
         quads=np.array([ 
         xx, yy, zz, xy, xz, yz, 
@@ -274,11 +284,40 @@ class rotate_multipoles():
             xyzz, yyzz, xzzz, yzzz, zzzz,
         ])
 
+        # Rank 5: each column is a regular solid harmonic in Cartesian monomials.
+        # Expand (x+iy)^m r^(5-m) P5^(m)(z/r) using the m-th derivative
+        # of P5 and Stone's phase (DLMF 14.7.8). Real/imaginary parts give
+        # the cosine/sine columns. Divide each row by its permutation count
+        # to obtain a single symmetric tensor component.
+        labels = CartesianComponentOrder.STONE.labels(5)
+        columns = []
+        for m in range(6):
+            coefficients = np.zeros(len(labels), dtype=complex)
+            # P5(t) = (63 t^5 - 70 t^3 + 15 t)/8.
+            for power, coefficient in ((5, 63/8), (3, -70/8), (1, 15/8)):
+                if power < m:
+                    continue
+                derivative = coefficient * factorial(power) / factorial(power - m)
+                # Each factor of r^2 contributes xx, yy or zz.
+                for radial_axes in product(('xx', 'yy', 'zz'), repeat=(5 - power) // 2):
+                    radial_label = ''.join(radial_axes) + 'z' * (power - m)
+                    for y_count in range(m + 1):
+                        label = ''.join(sorted(radial_label + 'x' * (m - y_count) + 'y' * y_count))
+                        coefficients[labels.index(label)] += derivative * comb(m, y_count) * 1j ** y_count
+            if m:
+                coefficients *= np.sqrt(2 * factorial(5 - m) / factorial(5 + m))
+                columns.extend((coefficients.real, coefficients.imag))
+            else:
+                columns.append(coefficients.real)
+        weights = get_cartesian_degeneracies(5, CartesianComponentOrder.STONE).diagonal()
+        rank_five = np.column_stack(columns) / weights[:, None]
+
         return [
-            commute_cartesian_components(basis, rank, source=CartesianComponentOrder.DIAGONAL_FIRST,
+            commute_cartesian_components(basis, rank, source=CartesianComponentOrder.STONE,
                                          target=ordering)
-            for rank, basis in enumerate((monos, dipos, quads, octos, hexas))
+            for rank, basis in enumerate((monos, dipos, quads, octos, hexas, rank_five))
         ]
+
 
 def custom_mtp_mom_file(filename,z_nums,mul_ar,coords=None, type='unspecified'):
     """Write ORIENT site blocks from flat spherical data or per-rank mappings."""
@@ -296,23 +335,26 @@ def custom_mtp_mom_file(filename,z_nums,mul_ar,coords=None, type='unspecified'):
             if levels ** 2 != len(site):
                 raise ValueError('Incomplete positional spherical moment vector')
             site = {l: site[l ** 2:(l + 1) ** 2] for l in range(levels)}
-        if not site or any(rank not in range(5) for rank in site):
-            raise ValueError('Supply at least one rank between 0 and 4')
+        if not site or any(rank not in range(MAX_RANK + 1) for rank in site):
+            raise ValueError(f'Supply at least one rank between 0 and {MAX_RANK}')
         highest = max(site)
         written_ranks.update(site)
         labeled = len(site) != highest + 1
         symbol = nuclear_charge_to_element_symbol(atomic_number)
         counts[symbol] = counts.get(symbol, 0) + 1
-        position = ' '.join(f'{value:14.8f}' for value in xyz)
+        position_format = '.17g' if highest == 5 else '14.8f'
+        # Keep all GDMA digits in rank-five files and legacy formatting for lower ranks.
+        value_format = '.17g' if highest == 5 else ('.6f' if labeled else '10.6f')
+        position = ' '.join(format(value, position_format) for value in xyz)
         lines.append(f'{symbol}{counts[symbol]:03d} {position}   Type {symbol}  Rank {highest}')
         for rank, values in sorted(site.items()):
             labels = orient_component_labels(rank)
             if len(values) != len(labels):
                 raise ValueError(f'Rank {rank} requires {len(labels)} spherical components')
             if labeled:
-                lines.extend(f'{label} = {value:.6f}' for label, value in zip(labels, values))
+                lines.extend(f'{label} = {value:{value_format}}' for label, value in zip(labels, values))
             else:
-                lines.append(' '.join(f'{value:10.6f}' for value in values))
+                lines.append(' '.join(format(value, value_format) for value in values))
         lines.append('')
     with open(filename, 'w', encoding='utf-8') as stream:
         stream.write(f'! Multipole moments for {filename}\n! Based on DF-type: {type}\n')
@@ -327,7 +369,7 @@ def custom_mtp_mom_file(filename,z_nums,mul_ar,coords=None, type='unspecified'):
 class multipoles_data(OrderedCartesianModel):
     """Site moments in Stone's convention, in atomic units for either representation.
 
-    Each site maps rank tags (mon, dip, qad, oct, hxd by default) to components.
+    Each site maps rank tags (mon, dip, qad, oct, hxd, 32p by default) to components.
     The ordering field specifies the packing of both Cartesian input and output.
     The spherical view keeps the traceless part of symmetric Cartesian moments.
     """
@@ -337,7 +379,7 @@ class multipoles_data(OrderedCartesianModel):
     tag_to_rank: Dict[int, str] = Field(default_factory=lambda: read_mom_file.tag_to_rank.copy())
     output_file: str | None = None
     input_file: str | None = None
-    length_units: Literal[tuple(allowed_length_units)] = 'BOHR'
+    length_units: LengthUnit = 'BOHR'
     _spherical_moments: List[Dict[str, np.ndarray]] | None = PrivateAttr(default=None)
     _cartesian_moments: List[Dict[str, np.ndarray]] | None = PrivateAttr(default=None)
     _input_is_cartesian: bool = PrivateAttr(default=False)
@@ -358,8 +400,8 @@ class multipoles_data(OrderedCartesianModel):
         if len(moments) != len(self.atom_types):
             raise ValueError('Provide one moment mapping per site')
         ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
-        if len(ranks) != len(self.tag_to_rank) or any(rank not in range(5) for rank in ranks.values()):
-            raise ValueError('Rank tags must be unique and map to ranks 0 through 4')
+        if len(ranks) != len(self.tag_to_rank) or any(rank not in range(MAX_RANK + 1) for rank in ranks.values()):
+            raise ValueError(f'Rank tags must be unique and map to ranks 0 through {MAX_RANK}')
         normalized = []
         for index, site in enumerate(moments):
             if not isinstance(site, dict) or not site or site.keys() - ranks.keys():
@@ -398,14 +440,14 @@ class multipoles_data(OrderedCartesianModel):
     def spherical_moments(self):
         """Stone spherical components for each site, computed on first access."""
         if self._spherical_moments is None:
-            self._spherical_moments = self._convert_moments(self._cartesian_moments, rotate_multipoles.cartesian_to_spherical)
+            self._spherical_moments = self._convert_moments(self._cartesian_moments, convert_multipoles.cartesian_to_spherical)
         return [site.copy() for site in self._spherical_moments]
 
     @property
     def cartesian_moments(self):
         """Packed symmetric Cartesian components for each site, computed on first access."""
         if self._cartesian_moments is None:
-            self._cartesian_moments = self._convert_moments(self._spherical_moments, rotate_multipoles.spherical_to_cartesian)
+            self._cartesian_moments = self._convert_moments(self._spherical_moments, convert_multipoles.spherical_to_cartesian)
         return [site.copy() for site in self._cartesian_moments]
 
     @property
@@ -436,6 +478,84 @@ class multipoles_data(OrderedCartesianModel):
         return max(max(ranks) for ranks in self.ranks_list)
 
 class DistributedMultipoleMoments(multipoles_data):
+    @val_call
+    def get_total_moments(
+        self, center: Coordinate = (0, 0, 0), *,
+        center_units: LengthUnit | None = None, max_rank=None, keep_traces: bool = False,
+    ) -> MolecularMultipoleMoments:
+        """Return molecular moments about center in the input Stone representation.
+
+        Center coordinates are in center_units, which may be omitted at the
+        origin. The result stores the center in bohr and uses the site's
+        Cartesian component ordering.
+
+        By default, include ranks zero through the smallest per-site
+        maximum rank, inclusive. An explicit max_rank is
+        inclusive (0 through MAX_RANK). This computes the moments of the supplied
+        distribution. Each site must supply every rank between its lowest
+        and highest supplied ranks. Moments outside that span count as zero.
+        Lower-rank site moments can still contribute to higher output ranks.
+
+        For Cartesian input, keep_traces=True retains supplied traces and
+        those generated by translation. Both input and output use the same
+        rank scaling (2l-1)!! / l! relative to primitive Cartesian moments.
+        Intrinsic traces already discarded at a site cannot be recovered.
+        ORIENT export projects the result onto spherical components.
+        """
+        if keep_traces and not self._input_is_cartesian:
+            raise ValueError("keep_traces requires Cartesian input because spherical components omit traces")
+        center = np.asarray(center, dtype=float)
+        if center_units is None:
+            if np.any(center != 0):
+                raise ValueError(f"A nonzero center requires explicit center_units. Choose from {', '.join(allowed_length_units)}.")
+        else:
+            center = center * conversion_factor(center_units, Unit.BOHR)
+        ranks_by_site = self.ranks_list
+        for site_index, site_ranks in enumerate(ranks_by_site):
+            missing = sorted(set(range(min(site_ranks), max(site_ranks) + 1)).difference(site_ranks))
+            if missing:
+                raise ValueError(f'Site {site_index} has ranks {site_ranks} with missing intermediate ranks {missing}')
+        if max_rank is None:
+            max_rank = min(max(site_ranks) for site_ranks in ranks_by_site)
+
+        site_centers = self.atom_coordinates * conversion_factor(self.length_units, Unit.BOHR)
+        rank_by_tag = {tag: rank for rank, tag in self.tag_to_rank.items()}
+
+        # A Stone Cartesian rank-l tensor is the symmetric traceless part of
+        # the primitive tensor times (2l-1)!! / l!, with scale 1 at l = 0.
+        # Dividing by this factor gives a primitive representative. Any lost
+        # trace would add a term containing a Kronecker delta, which still
+        # contains a delta after translation and vanishes in the final
+        # traceless projection. See PAMoC Eqs. (7.9)–(7.12), linked in the helper.
+        scale = _STONE_CARTESIAN_SCALE
+        local_moments = []
+        for site in self.cartesian_moments:
+            local_moments.append({
+                rank_by_tag[tag]: values / scale[rank_by_tag[tag]]
+                for tag, values in site.items()
+            })
+        totals = translate_and_sum_cartesian_moments(
+            site_centers, local_moments, center, max_rank=max_rank, ordering=self.ordering,
+        )
+
+        # The existing Stone basis round-trip projects onto the traceless
+        # subspace and packs the result in the declared Cartesian order.
+        components = []
+        for rank, primitive in totals.items():
+            cartesian = scale[rank] * primitive
+            if keep_traces:
+                components.extend(cartesian)
+                continue
+            spherical = convert_multipoles.cartesian_to_spherical(rank, cartesian, ordering=self.ordering)
+            if self._input_is_cartesian:
+                components.extend(convert_multipoles.spherical_to_cartesian(rank, spherical, ordering=self.ordering))
+            else:
+                components.extend(spherical)
+        return MolecularMultipoleMoments(
+            ranks=list(totals), tensor_elements=components, representation='C' if self._input_is_cartesian else 'S',
+            symmetrized=True, ordering=self.ordering, expansion_center=tuple(center),
+        )
+
     def write_orient_moment_file(self, output_file='mom_dummy.mom'):
         """Write all sites as Stone spherical moments with coordinates in bohr."""
         ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
@@ -612,7 +732,12 @@ class DistributedMultipoleMoments(multipoles_data):
             q44c    = np.sqrt(35.)/8.       * (x**4 - 6.*x*x*y*y + y**4)
             q44s    = np.sqrt(35.)/2.       * (x*x*x*y - x*y*y*y)
             T_matrix=np.array( [ q40 , q41c, q41s, q42c, q42s, q43c, q43s, q44c, q44s, ])
-        else:    
+        elif rank == 5:
+            # Project the point's Cartesian monomials onto regular solid harmonics.
+            monomials = np.array([vectors[:, ['xyz'.index(axis) for axis in label]].prod(axis=1)
+                                  for label in DEFAULT_ORDERING.labels(rank)])
+            T_matrix = convert_multipoles.cartesian_to_spherical(rank, _STONE_CARTESIAN_SCALE[rank] * monomials)
+        else:
             raise Exception(f"Rank \'{rank}\' not yet implemented")
 
         if plus_facs:

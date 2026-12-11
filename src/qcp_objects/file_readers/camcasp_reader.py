@@ -1,5 +1,6 @@
 from . import *
 from .file_readers import file_reader
+from qcp_objects.config import MAX_RANK
 from qcp_objects.config.units import conversion_factor
 from qcp_objects.math_objects.multipoles import num_elements_per_rank, orient_component_labels
 
@@ -253,7 +254,7 @@ class read_camcasp_basis(file_reader):
         }
 
 class read_mom_file(file_reader):
-    tag_to_rank={ 0:'mon', 1:'dip', 2:'qad', 3:'oct', 4:'hxd'}
+    tag_to_rank={ 0:'mon', 1:'dip', 2:'qad', 3:'oct', 4:'hxd', 5:'32p'}
     comtag=['!']
     dic={}
     _internal_length_units='BOHR'
@@ -354,8 +355,10 @@ class read_mom_file(file_reader):
                 assert len(ar)>index+1, f"Found key \'{key}\' on terminal position but requires following argument"
 
                 at_type=ar[index+1]
-            except Exception as ex: 
-                at_type='Not_Specified'
+            except Exception:
+                # CamCASP GDMA identifies sites as e.g. O_01 without a Type field.
+                element = re.fullmatch(r'([A-Z][a-z]?)_(?:[0-9]+)', ar[0])
+                at_type = element.group(1) if element else 'Not_Specified'
         
             # Get coordiantes
             try:
@@ -378,6 +381,9 @@ class read_mom_file(file_reader):
             except Exception as ex:
                 raise Exception(f"Cannot read rank on line {atom_data_line}: {ex}")
             
+            if rank > MAX_RANK:
+                raise ValueError(f'Unsupported site rank {rank}; maximum supported rank is {MAX_RANK}')
+
             # Get the moments
             if len(atom)<2:
                 raise Exception(f"No line for moments (atom block ends after one line)\n{atom}")
@@ -403,9 +409,6 @@ class read_mom_file(file_reader):
                                  f'through rank {rank}, got {len(moment_comps)}')
             start=0
             mom_di={}
-            if rank>4:
-                print(f"Warning: found rank {rank} while only multipoles through rank 4 can be processed at the moment. Limiting read-in to rank 4.")
-                rank=4
             for n in range(rank+1):
                 if not n in self.tag_to_rank.keys():
                     raise Exception(f"Did not find key {n} in {self.tag_to_rank}")
