@@ -2,7 +2,7 @@
 import os, glob
 
 # create classes instances (from dummy data)
-qcprop_home=os.path.realpath('../..')
+qcprop_home=os.path.realpath(os.path.join(os.path.dirname(__file__), '../..'))
 assert os.path.isdir(qcprop_home)
 
 qcprop_test_data=os.path.join(qcprop_home,'tests', 'data')
