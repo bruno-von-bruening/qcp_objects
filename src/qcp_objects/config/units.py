@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from enum import Enum
+from typing import Annotated, Literal
+
+from pydantic import BeforeValidator
 
 # CODATA 2022, Table XXXV, p. 025002-50, under “Atomic units (a.u.)”.
 # Find “a.u. of length: Bohr radius (bohr)”, 5.291 772 105 44(82) × 10^-11 m.
@@ -113,5 +116,12 @@ def _parse_unit(unit: Unit | str) -> Unit:
         return unit
     try:
         return _UNIT_NAMES[unit.strip().upper()]
-    except KeyError:
+    except (AttributeError, KeyError):
         raise ValueError(f'Unsupported unit: {unit!r}') from None
+
+
+def _canonical_unit_name(value: Unit | str) -> str:
+    return _parse_unit(value).name
+
+
+LengthUnit = Annotated[Literal['BOHR', 'ANGSTROM'], BeforeValidator(_canonical_unit_name)]

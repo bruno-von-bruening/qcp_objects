@@ -64,17 +64,14 @@ class geometry_hidden(myBaseModel):
             assert inp is not None, f"Input file is None"
             check_input(inp)
             kwargs.update(ifi=inp)
-            new_kwargs=read_input_file(inp)
-            for k,v in new_kwargs.items():
-                if k in kwargs.keys():
-                    if kwargs[k]==v:
-                        pass
-                    else:
-                        if not kwargs[k] is None:
-                            warn(f"Found key {k} both from input file and from kwargs. Using value from kwargs: {kwargs[k]}")
-                        kwargs.update({k:kwargs[k]})
-                else:
-                    kwargs.update({k:v})
+            for key, file_value in read_input_file(inp).items():
+                if key not in kwargs or (key in ("charge", "multiplicity") and kwargs[key] is None):
+                    kwargs[key] = file_value
+                elif file_value is not None and kwargs[key] is not None and not np.array_equal(kwargs[key], file_value):
+                    raise ValueError(
+                        f"Conflicting {key}: keyword argument is {kwargs[key]!r}, "
+                        f"input file provides {file_value!r}"
+                    )
         
         else:
             if not ('coordinates' in kwargs.keys() or 'atom_types' in kwargs.keys()):
@@ -86,7 +83,6 @@ class geometry_hidden(myBaseModel):
                 raise Exception(f"Need to provide length unit when coordinates are read in over options (Should be done through key \'{len_un_key}\')")
             else:
                 length_units=kwargs.pop('length_units')
-                assert length_units in allowed_length_units
                 kwargs.update({'units':{'LENGTH':length_units}})
 
             atom_types=kwargs['atom_types']
@@ -101,6 +97,11 @@ class geometry_hidden(myBaseModel):
                         raise Exception(f"Unkown type {x}")
                 kwargs['atom_types']=tmp_at_ty
         
+        if kwargs.get("charge") is None:
+            kwargs["charge"] = 0
+        if kwargs.get("multiplicity") is None:
+            kwargs["multiplicity"] = 1
+
         coordinates=kwargs['coordinates']
         del kwargs['coordinates']
         super().__init__(**kwargs)

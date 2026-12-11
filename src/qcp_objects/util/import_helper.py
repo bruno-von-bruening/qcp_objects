@@ -1,9 +1,11 @@
 
 import re
 
-from pydantic import validate_call, BaseModel, ValidationError;
+from pydantic import validate_call, BaseModel, FiniteFloat, ValidationError;
 val_call=validate_call(config=dict(arbitrary_types_allowed=True))
 from typing import Literal, Union, Tuple, List, Dict
+
+Coordinate = Tuple[FiniteFloat, FiniteFloat, FiniteFloat]
 
 import numpy as np, os, sys
 
