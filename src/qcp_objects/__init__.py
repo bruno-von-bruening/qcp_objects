@@ -5,5 +5,9 @@ from qcp_objects.config import MAX_RANK
 
 try:
     from ._version import __version__
-except ImportError:
-    warn(f"Could not import version from _version.py (there appears to be a problem with setuptools-scm)")
+except ModuleNotFoundError:
+    try:
+        from setuptools_scm import get_version
+        __version__ = get_version(root="../..", relative_to=__file__)
+    except (ImportError, LookupError):
+        __version__ = "version unavailable (build the package to generate version metadata)"

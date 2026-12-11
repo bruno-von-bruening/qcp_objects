@@ -1,6 +1,7 @@
 #!/usr/bin/env python
 
 
+from qcp_objects import __version__
 from qcp_objects.operations.compare_esp import compare_esp
 
 def main(try_map, ref_map):
@@ -16,6 +17,7 @@ def main_par():
     import argparse as ap ; par=ap.ArgumentParser(description=description, prog=prog, epilog=epilog, formatter_class=ap.RawDescriptionHelpFormatter)
     # add 
     add=par.add_argument
+    add("--version", action="version", version=f"qcp_objects {__version__}")
     add("--trial",  type=str,   help="Map that is trial")
     add("--ref", type=str,   help=f"Map that is the refernces")
     # Parse
