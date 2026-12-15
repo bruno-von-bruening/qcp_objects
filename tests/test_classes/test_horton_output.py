@@ -56,3 +56,15 @@ def test_legacy_json_to_portable_solution(tmp_path):
     path = partition.write_solution(tmp_path / 'solution.yml')
     assert 'converged' not in YAML(typ='safe').load(path)
     assert Stockholder_Partitioning.from_file(path) == partition
+
+
+def test_four_space_solution_yaml(tmp_path):
+    source = Path(__file__).resolve().parents[1] / 'data' / 'H2_sol.json'
+    partition = Stockholder_Partitioning.from_file(source)
+    default = partition.write_solution(tmp_path / 'default.yml').read_text().splitlines()
+    path = partition.write_solution(tmp_path / 'four.yml', indent=4)
+    lines = path.read_text().splitlines()
+    assert any(line.startswith('    - exponent_scales: [[') for line in lines)
+    assert any(line.startswith('      final_coefficients: [') for line in lines)
+    assert [line.lstrip() for line in lines] == [line.lstrip() for line in default]
+    assert Stockholder_Partitioning.from_file(path) == partition

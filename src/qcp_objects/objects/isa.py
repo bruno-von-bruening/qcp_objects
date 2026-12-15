@@ -76,8 +76,10 @@ class Stockholder_Partitioning(molecular_radial_basis):
         partition._converged = data.get('converged')
         return partition
 
-    def write_solution(self, path, converged=None):
-        """Save this partition and its fitted coefficients to a YAML or JSON solution."""
+    def write_solution(self, path, converged=None, *, indent: int = 2):
+        """Save a YAML or JSON solution using the specified number of spaces for indentation."""
+        if isinstance(indent, bool) or not isinstance(indent, int) or indent < 1:
+            raise ValueError('indent must be a positive integer')
         path = Path(path)
         data = self.model_dump(mode='json')
         for site in data['basis_expansions']:
@@ -97,10 +99,10 @@ class Stockholder_Partitioning(molecular_radial_basis):
             writer = YAML()
             writer.default_flow_style = None
             writer.width = 2**31 - 1
-            writer.indent(mapping=2, sequence=4, offset=2)
+            writer.indent(mapping=indent, sequence=indent + 2, offset=indent)
             writer.dump(data, path)
         elif path.suffix.lower() == '.json':
-            path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+            path.write_text(json.dumps(data, indent=indent) + '\n', encoding='utf-8')
         else:
             raise ValueError('Expected a .yaml, .yml or .json solution path')
         return path
