@@ -64,10 +64,31 @@ def test_promolecule(partition):
     [
         ([0.0], "three coordinates"),
         ([[0.0, 0.0]], "three coordinates"),
-        ([1000.0, 0.0, 0.0], "sum to zero"),
-        ([[0.0, 0.0, 0.5], [1000.0, 0.0, 0.0]], "sum to zero"),
     ],
 )
 def test_partition_weights_rejects_invalid_evaluation(partition, point, message):
     with pytest.raises(ValueError, match=message):
         partition.partition_weights(point)
+
+
+def test_underflowed_gaussian_tail(partition):
+    point = [1000, 0, 0]
+    expected = np.array([1, np.exp(-1)]) / (1 + np.exp(-1))
+    np.testing.assert_allclose(partition.partition_weights(point), expected)
+    np.testing.assert_allclose(partition.partition_weights([[0, 0, 0.5], point]), [[0.5, 0.5], expected])
+
+
+@pytest.mark.parametrize('coefficients', [[0, 0], [1, -1], [-1, 3]])
+def test_signed_slater_tails(partition, coefficients):
+    partition.basis_expansions = [site.model_copy(deep=True) for site in partition.basis_expansions]
+    for site, coefficient in zip(partition.basis_expansions, coefficients):
+        site.exponent_orders = [[1, 1]]
+        site.exponent_scales = [[1, 1]]
+        site.normalizations = [[1, -0.25]]
+        site.coefficients = [coefficient]
+    point = [1000, 0, 0.5]
+    if sum(coefficients) == 0:
+        with pytest.raises(ValueError, match="sum to zero"):
+            partition.partition_weights(point)
+    else:
+        np.testing.assert_allclose(partition.partition_weights(point), [-0.5, 1.5])

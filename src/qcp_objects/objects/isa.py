@@ -134,10 +134,47 @@ class Stockholder_Partitioning(molecular_radial_basis):
         (n_points, 3) gives (n_points, n_sites) weights, with one row per point.
         """
         values = self._shape_function_values(point)
-        totals = values.sum(axis=-1, keepdims=True)
+        rows = values.reshape(-1, self.num_sites)
+        totals = rows.sum(axis=1, keepdims=True)
+        vanished = np.all(rows == 0, axis=1)
+        if np.any(vanished) and all(isinstance(site, radial_atomic_basis) for site in self.basis_expansions):
+            points = np.asarray(point, dtype=float).reshape(-1, 3)
+            scaled = self._scaled_tail_values(points[vanished])
+            tail_totals = scaled.sum(axis=1, keepdims=True)
+            if np.any(tail_totals == 0):
+                raise ValueError("Shape function values sum to zero at a requested point.")
+            rows[vanished] = scaled / tail_totals
+            totals[vanished] = 1
         if np.any(totals == 0):
             raise ValueError("Shape function values sum to zero at a requested point.")
-        return values / totals
+        return (rows / totals).reshape(values.shape)
+
+    def _scaled_tail_values(self, points):
+        """Factor out the slowest exponential at each point before summing signed primitives."""
+        terms = []
+        points = points.astype(np.longdouble)
+        for i, (center, site) in enumerate(zip(self.centers, self.basis_expansions)):
+            radii = np.linalg.norm(points - center, axis=1)
+            amplitudes = {}
+            for coefficient, scales, orders, norms in zip(
+                site.coefficients, site.exponent_scales, site.exponent_orders, site.normalizations
+            ):
+                for scale, order, norm in zip(scales, orders, norms):
+                    key = (scale, order)
+                    amplitudes[key] = amplitudes.get(key, 0) + np.longdouble(coefficient) * norm
+            for (scale, order), amplitude in amplitudes.items():
+                if amplitude:
+                    exponent = -scale * radii ** order
+                    # Match the radial evaluator's cutoff for growing exponentials.
+                    terms.append((i, amplitude, np.where(exponent < 20, exponent, -np.inf)))
+
+        scaled = np.zeros((len(points), self.num_sites), dtype=np.longdouble)
+        if terms:
+            shift = np.maximum.reduce([exponent for _, _, exponent in terms])
+            shift = np.where(np.isfinite(shift), shift, 0)
+            for i, amplitude, exponent in terms:
+                scaled[:, i] += amplitude * np.exp(exponent - shift)
+        return scaled
 
     def promolecule(
         self, point: Sequence[float] | Sequence[Sequence[float]] | np.ndarray
