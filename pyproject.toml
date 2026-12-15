@@ -6,11 +6,15 @@ readme = "README.md"
 requires-python = ">=3.8"
 dependencies = [
     "pint",  # Optional at runtime: unit conversions fall back to bundled constants.
+    "ruamel.yaml",
 ]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Operating System :: OS Independent",
 ]
+
+[project.optional-dependencies]
+isa-grid = ["scipy"]
 
 [tool.setuptools_scm]
 version_file = "src/qcp_objects/_version.py" # Make a version file (can the be used by this very package)

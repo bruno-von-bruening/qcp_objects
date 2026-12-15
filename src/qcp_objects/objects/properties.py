@@ -9,6 +9,7 @@ from math import comb, factorial, isqrt
 from pydantic import PrivateAttr, model_serializer
 from typing import Literal
 from qcp_objects.file_readers.camcasp_reader import read_mom_file
+from qcp_objects.file_readers.horton import read_horton_mapping
 from qcp_objects.convention.multipolar_ordering import (
     CartesianComponentOrder,
     DEFAULT_ORDERING,
@@ -545,6 +546,27 @@ class multipoles_data(OrderedCartesianModel):
         return max(max(ranks) for ranks in self.ranks_list)
 
 class DistributedMultipoleMoments(multipoles_data):
+    @classmethod
+    def from_horton_output(cls, data):
+        """Read site-centered Stone spherical components from a HORTON multipoles mapping or file."""
+        data = read_horton_mapping(data)
+        lmax = data['lmax']
+        if isinstance(lmax, bool) or not isinstance(lmax, (int, np.integer)) or not 0 <= lmax <= MAX_RANK:
+            raise ValueError(f'lmax must be an integer between 0 and {MAX_RANK}')
+        convention = data.get('convention', {})
+        if convention.get('coordinates', 'Cartesian xyz in bohr') != 'Cartesian xyz in bohr':
+            raise ValueError('Expected Cartesian site coordinates in bohr')
+        atom_types, coordinates, moments = [], [], []
+        for site in data['sites']:
+            values = np.asarray(site['spherical'], dtype=float)
+            if values.shape != ((lmax + 1) ** 2,):
+                raise ValueError(f'Expected {(lmax + 1) ** 2} spherical components through rank {lmax}')
+            atom_types.append(site['element'] if 'element' in site else site['atomic_number'])
+            coordinates.append(site['coordinates'])
+            moments.append({read_mom_file.tag_to_rank[rank]: values[rank ** 2:(rank + 1) ** 2]
+                            for rank in range(lmax + 1)})
+        return cls(atom_types=atom_types, atom_coordinates=coordinates, spherical_moments=moments, length_units='BOHR')
+
     @val_call
     def get_total_moments(
         self, center: Coordinate = (0, 0, 0), *,

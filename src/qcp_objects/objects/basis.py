@@ -294,9 +294,8 @@ class molecular_radial_basis(molecular_basis):
                 for k in keys:
                     if not isinstance(s[k][0], list):
                         s[k]=[ [ss] for ss in s[k]]
-                initials=s['initials']
-                del s['initials']
-                s.update({'initial_coefficients':initials})
+                if 'initials' in s:
+                    s['initial_coefficients'] = s.pop('initials')
 
 
             return dict(

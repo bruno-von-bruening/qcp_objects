@@ -1,7 +1,15 @@
+from math import gamma
+from pathlib import Path
 from typing import Sequence
 
+from pydantic import PrivateAttr, model_validator
+from ruamel.yaml import YAML
+from ruamel.yaml.comments import CommentedSeq
+
+from qcp_objects.file_readers.horton import read_horton_mapping
+
 from . import *
-from .basis import molecular_radial_basis
+from .basis import molecular_radial_basis, radial_atomic_basis
 
 class Radial_Weights:
     coordinates_of_sites    : List[Tuple[float,float,float]]
@@ -27,6 +35,96 @@ class Radial_Weights:
 
 
 class Stockholder_Partitioning(molecular_radial_basis):
+    # A future iterative stockholder subclass could retain algorithm details such as
+    # iteration counts, convergence thresholds and the stopping criterion.
+    _converged: bool | None = PrivateAttr(default=None)
+
+    @classmethod
+    def from_horton_output(cls, data):
+        """Build a partition from a native weights mapping or YAML/JSON file."""
+        data = read_horton_mapping(data)
+        if data['coordinate_unit'] != 'bohr':
+            raise ValueError('Expected HORTON site coordinates in bohr')
+        symbols = [nuclear_charge_to_element_symbol(z) for z in data['numbers']]
+        geometry = dict(atom_types=symbols, centers=data['coordinates'])
+        if data['method'].upper() == 'ISA':
+            partition = ISAStockholder(**geometry, basis_expansions=data['radial_grids'])
+            partition._converged = data.get('converged')
+            return partition
+        if data['bs_info_columns'] != ['order', 'exponent', 'population']:
+            raise ValueError('Expected shell columns order, exponent, population')
+        initial = data.get('initial_coefficients')
+        if initial is not None and len(initial) != len(symbols):
+            raise ValueError('Expected initial coefficients for every site')
+        sites = []
+        for i in range(len(symbols)):
+            shells = np.asarray(data[f'bs_info_{i}'], dtype=float)
+            if shells.ndim != 2 or shells.shape[1] != 3 or not len(shells) or not np.isfinite(shells).all():
+                raise ValueError(f'Expected finite three-column shell data for site {i}')
+            orders, exponents, populations = shells.T
+            if np.any(orders <= 0) or np.any(exponents <= 0):
+                raise ValueError(f'Shell orders and exponents must be positive at site {i}')
+            if initial is not None and len(initial[i]) != len(shells):
+                raise ValueError(f'Expected one initial coefficient per shell at site {i}')
+            norms = orders * exponents ** (3 / orders) / (4 * np.pi * np.array([gamma(3 / n) for n in orders]))
+            sites.append(radial_atomic_basis(
+                exponent_orders=orders[:, None].tolist(), exponent_scales=exponents[:, None].tolist(),
+                normalizations=norms[:, None].tolist(), coefficients=populations.tolist(),
+                initial_coefficients=None if initial is None else initial[i],
+            ))
+        partition = cls(**geometry, basis_expansions=sites)
+        partition._converged = data.get('converged')
+        return partition
+
+    def write_solution(self, path, converged=None):
+        """Save this partition and its fitted coefficients to a YAML or JSON solution."""
+        path = Path(path)
+        data = self.model_dump(mode='json')
+        for site in data['basis_expansions']:
+            if site.get('center') is None:
+                site.pop('center', None)
+            if 'coefficients' in site:
+                site['final_coefficients'] = site.pop('coefficients')
+        status = self._converged if converged is None else converged
+        if status is not None:
+            data['converged'] = status
+        if path.suffix.lower() in ('.yaml', '.yml'):
+            for site in data['basis_expansions']:
+                for key, value in site.items():
+                    if isinstance(value, list):
+                        site[key] = CommentedSeq(value)
+                        site[key].fa.set_flow_style()
+            writer = YAML()
+            writer.default_flow_style = None
+            writer.width = 2**31 - 1
+            writer.indent(mapping=2, sequence=4, offset=2)
+            writer.dump(data, path)
+        elif path.suffix.lower() == '.json':
+            path.write_text(json.dumps(data, indent=2) + '\n', encoding='utf-8')
+        else:
+            raise ValueError('Expected a .yaml, .yml or .json solution path')
+        return path
+
+    @classmethod
+    def from_file(cls, path):
+        """Load a portable stockholder solution or a legacy CamCASP/JSON solution."""
+        path = Path(path)
+        if path.suffix == '.ISA':
+            return cls(str(path))
+        data = read_horton_mapping(path)
+        if path.suffix.lower() == '.json' and 'shape_functions' in data:
+            return cls(str(path))
+        converged = data.pop('converged', None)
+        if data.get('representation') == 'radial_grid':
+            partition = ISAStockholder.model_validate(data)
+        else:
+            for site in data['basis_expansions']:
+                if 'final_coefficients' in site:
+                    site['coefficients'] = site.pop('final_coefficients')
+            partition = cls.model_validate(data)
+        partition._converged = converged
+        return partition
+
     def partition_weights(
         self, point: Sequence[float] | Sequence[Sequence[float]] | np.ndarray
     ) -> np.ndarray:
@@ -65,3 +163,29 @@ class Stockholder_Partitioning(molecular_radial_basis):
             for center, site in zip(self.centers, self.basis_expansions)
         ])
         return values[0] if single_point else values
+
+
+class RadialDensity(BaseModel):
+    """Tabulated ISA shape function and its radial quadrature in atomic units."""
+    radial_points: list[float]
+    radial_weights: list[float]
+    density: list[float]
+
+    @model_validator(mode='after')
+    def check_mesh(self):
+        size = len(self.radial_points)
+        if size < 2 or len(self.density) != size or len(self.radial_weights) != size:
+            raise ValueError('ISA radial points, weights, and density must have matching lengths of at least two')
+        if not np.all(np.diff(self.radial_points) > 0):
+            raise ValueError('ISA radial points must increase')
+        return self
+
+    def evaluate(self, radii):
+        from scipy.interpolate import CubicSpline
+
+        return radii, CubicSpline(self.radial_points, self.density)(radii) + 1e-100
+
+
+class ISAStockholder(Stockholder_Partitioning):
+    representation: Literal['radial_grid'] = 'radial_grid'
+    basis_expansions: list[RadialDensity]
