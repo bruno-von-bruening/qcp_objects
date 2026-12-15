@@ -96,6 +96,27 @@ def test_component_labels_match_generated_orderings():
             order.labels(rank)
 
 
+def cartesian_monomials(rank: int, ordering=DEFAULT_ORDERING):
+    """Return unnormalized monomials in component order for same-shaped x, y, z arrays."""
+    labels = CartesianComponentOrder(ordering).labels(rank)
+    if rank == 0:
+        return (lambda x, y, z: np.ones_like(x),)
+
+    def make_monomial(label):
+        axes = tuple('xyz'.index(axis) for axis in label)
+
+        def evaluate(x, y, z):
+            coordinates = (x, y, z)
+            value = coordinates[axes[0]]
+            for axis in axes[1:]:
+                value = value * coordinates[axis]
+            return value
+
+        return evaluate
+
+    return tuple(make_monomial(label) for label in labels)
+
+
 # Number of full-tensor entries represented by each symmetric component.
 _PERMUTATION_WEIGHTS = {
     0: {'0': 1},

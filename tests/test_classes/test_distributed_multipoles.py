@@ -9,6 +9,7 @@ from qcp_objects.objects.properties import (
 from qcp_objects.convention.multipolar_ordering import (
     CartesianComponentOrder,
     DEFAULT_ORDERING,
+    cartesian_monomials,
     commute_cartesian_components,
     test_component_labels_match_generated_orderings,
     test_weight_matrices_match_permutation_counts,
@@ -90,6 +91,20 @@ def test_lower_triangle_matches_molecular_indices():
     for rank in range(1, 6):
         for index, label in enumerate(DEFAULT_ORDERING.labels(rank)):
             assert index == triangular_index(*['xyz'.index(axis) for axis in reversed(label)])
+
+
+@pytest.mark.parametrize('order', list(CartesianComponentOrder))
+def test_cartesian_monomials(order):
+    x = np.array([[0, -2], [2, 3]])
+    y = np.array([[3, 5], [-3, 0]])
+    z = np.array([[7, -7], [5, 2]])
+    for rank in range(6):
+        functions = cartesian_monomials(rank, order)
+        labels = order.labels(rank)
+        assert isinstance(functions, tuple) and len(functions) == len(labels)
+        for label, evaluate in zip(labels, functions):
+            expected = x ** label.count('x') * y ** label.count('y') * z ** label.count('z')
+            np.testing.assert_array_equal(evaluate(x, y, z), expected)
 
 
 @pytest.mark.parametrize('order', list(CartesianComponentOrder))

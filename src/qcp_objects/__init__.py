@@ -1,6 +1,10 @@
 
 from qcp_objects.util.import_helper import *
 from qcp_objects.config import MAX_RANK
+from qcp_objects.convention.multipolar_ordering import (
+    DEFAULT_ORDERING as DEFAULT_CONVENTION,
+    cartesian_monomials,
+)
 
 
 try:
