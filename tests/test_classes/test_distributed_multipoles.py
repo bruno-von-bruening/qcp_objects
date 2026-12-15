@@ -3,7 +3,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from qcp_objects.objects.properties import DistributedMultipoleMoments, MolecularMultipoleMoments, convert_multipoles
+from qcp_objects.objects.properties import (
+    DistributedMultipoleMoments, MolecularMultipoleMoments, convert_multipoles,
+)
 from qcp_objects.convention.multipolar_ordering import (
     CartesianComponentOrder,
     DEFAULT_ORDERING,
@@ -274,6 +276,64 @@ def test_collection_preserves_mixed_orders_and_sizes():
     subset = tensors.filter_freq2(1)
     assert subset.freq2 == [1] and subset.site_indices == [(1, 2)]
     assert subset.split_to_centers() == [b]
+
+
+@pytest.mark.parametrize('method', ['BS-ISA', 'GDMA', 'ISA', 'LISA', 'GISA', 'MBIS', 'unspecified'])
+def test_df_type_mom_header(tmp_path, method):
+    path = tmp_path / 'method.mom'
+    moments = DistributedMultipoleMoments(atom_types=['H'], atom_coordinates=[[0, 0, 0]], spherical_moments=[{'mon': [0]}])
+    moments.write_orient_moment_file(path, df_type=method)
+    header = path.read_text().splitlines()
+    assert header[0] == f'! Multipole moments for {path}'
+    assert [line for line in header if line.startswith('! Based on DF-type:')] == (
+        [f'! Based on DF-type: {method}'] if method in ('BS-ISA', 'GDMA') else []
+    )
+    assert 'fixed-point' not in path.read_text()
+
+
+@pytest.mark.parametrize('places', [8, 10])
+def test_fixed_decimal_mom_round_trip(tmp_path, places):
+    source = Path(__file__).resolve().parents[1] / 'data' / 'water_gdma_rank5.mom'
+    moments = DistributedMultipoleMoments(source)
+    path = moments.write_orient_moment_file(tmp_path / 'fixed.mom', decimal_places=places)
+    restored = DistributedMultipoleMoments(path)
+    comments, *blocks = path.read_text().strip().split('\n\n')
+    assert f'fixed-point notation with {places} decimal places (e.g. {0.00001234:.{places}f})' in comments
+    tolerance = 0.501 * 10 ** -places
+    assert len(blocks) == len(moments.atom_types)
+    for i, block in enumerate(blocks):
+        header, *rows = block.splitlines()
+        assert header.split()[1:4] == [f'{value:.{places}f}' for value in moments.atom_coordinates[i]]
+        assert len(rows) == 6
+        for rank, row in enumerate(rows):
+            tag = moments.tag_to_rank[rank]
+            values = moments.spherical_moments[i][tag]
+            assert row.split() == [f'{value:.{places}f}' for value in values]
+            np.testing.assert_allclose(restored.spherical_moments[i][tag], values, atol=tolerance, rtol=0)
+    np.testing.assert_allclose(restored.atom_coordinates, moments.atom_coordinates, atol=tolerance, rtol=0)
+
+
+def test_distinct_coordinate_precision_aligns_decimal_columns(tmp_path):
+    model = DistributedMultipoleMoments(
+        atom_types=['H', 'Cl'], atom_coordinates=[[0.0000123456, -123.25, 0], [1, 2, 3]],
+        spherical_moments=[{'mon': [0], 'dip': [-99.999999999, 0, 2.5]}, {'dip': [1, 2, 3]}],
+    )
+    path = model.write_orient_moment_file(tmp_path / 'aligned.mom', decimal_places=8, coordinate_decimal_places=10)
+    comments, first, second = path.read_text().strip().split('\n\n')
+    assert '10 decimal places' in comments and '8 decimal places' in comments
+    header, monopole, dipole = first.splitlines()
+    second_header, *labeled = second.splitlines()
+    assert header.split()[1:4] == ['0.0000123456', '-123.2500000000', '0.0000000000']
+    assert dipole.split() == ['-100.00000000', '0.00000000', '2.50000000']
+    columns = [i for i, char in enumerate(header) if char == '.']
+    for line in (monopole, dipole, second_header, *labeled):
+        actual = [i for i, char in enumerate(line) if char == '.']
+        assert actual == columns[:len(actual)]
+    restored = DistributedMultipoleMoments(path)
+    np.testing.assert_array_equal(restored.atom_coordinates, model.atom_coordinates)
+    for original, parsed in zip(model.spherical_moments, restored.spherical_moments):
+        for tag in original:
+            np.testing.assert_allclose(parsed[tag], original[tag], rtol=0, atol=5e-9)
 
 
 def test_gdma_rank_five_round_trip(tmp_path):

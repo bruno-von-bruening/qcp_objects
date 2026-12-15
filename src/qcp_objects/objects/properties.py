@@ -319,15 +319,23 @@ class convert_multipoles:
         ]
 
 
-def custom_mtp_mom_file(filename,z_nums,mul_ar,coords=None, type='unspecified'):
-    """Write ORIENT site blocks from flat spherical data or per-rank mappings."""
+def custom_mtp_mom_file(filename, z_nums, mul_ar, coords=None, type='unspecified', *,
+                        decimal_places: int | None = None, coordinate_decimal_places: int | None = None):
+    """Write ORIENT site blocks, optionally fixing decimal places for coordinates and moments."""
     from qcp_global_utils.encoding_and_conversion.encoding import nuclear_charge_to_element_symbol
 
+    ### Data Collection
     if coords is None or len(coords) != len(z_nums) or len(mul_ar) != len(z_nums):
         raise ValueError('Provide one coordinate and one set of moments per site')
-    lines = []
+    for name, places in [('decimal_places', decimal_places), ('coordinate_decimal_places', coordinate_decimal_places)]:
+        if places is not None and (
+            isinstance(places, bool) or not isinstance(places, (int, np.integer)) or places < 0
+        ):
+            raise ValueError(f'{name} must be a non-negative integer')
+
     written_ranks = set()
     counts = {}
+    sites = []
     for atomic_number, xyz, site in zip(z_nums, coords, mul_ar):
         if not isinstance(site, dict):
             # Legacy callers supply all ranks as a single positional vector.
@@ -342,22 +350,81 @@ def custom_mtp_mom_file(filename,z_nums,mul_ar,coords=None, type='unspecified'):
         labeled = len(site) != highest + 1
         symbol = nuclear_charge_to_element_symbol(atomic_number)
         counts[symbol] = counts.get(symbol, 0) + 1
-        position_format = '.17g' if highest == 5 else '14.8f'
+        site_label = f'{symbol}{counts[symbol]:03d}'
+        sites.append((symbol, site_label, xyz, site, highest, labeled))
+
+    ### CREATING FORMATTING RULES
+    if coordinate_decimal_places is None:
+        coordinate_decimal_places = decimal_places
+
+    def default_formats(highest, labeled):
         # Keep all GDMA digits in rank-five files and legacy formatting for lower ranks.
-        value_format = '.17g' if highest == 5 else ('.6f' if labeled else '10.6f')
-        position = ' '.join(format(value, position_format) for value in xyz)
-        lines.append(f'{symbol}{counts[symbol]:03d} {position}   Type {symbol}  Rank {highest}')
+        if highest == 5:
+            return '.17g', '.17g'
+        return '14.8f', '.6f' if labeled else '10.6f'
+
+    def integer_part_width(values, places):
+        # Measure after rounding, since e.g. 9.999 can become 10.00.
+        return max((len(f'{value:.{places}f}'.partition('.')[0]) for value in values), default=0)
+
+    label_width = integer_width = 0
+    if coordinate_decimal_places is not None:
+        for _, site_label, xyz, site, _, labeled in sites:
+            label_width = max(label_width, len(site_label))
+            integer_width = max(integer_width, integer_part_width(xyz, coordinate_decimal_places))
+            if decimal_places is None:
+                continue
+            for rank, values in site.items():
+                integer_width = max(integer_width, integer_part_width(values, decimal_places))
+                if labeled:
+                    label_width = max(label_width, max(map(len, orient_component_labels(rank))) + 2)
+
+    def format_values(values, places, default_format):
+        if places is None:
+            return ' '.join(format(value, default_format) for value in values)
+
+        # Only nonzero precision needs space for a decimal point.
+        max_places = max(coordinate_decimal_places or 0, decimal_places or 0)
+        fraction = places + int(places > 0)
+        column_fraction = max_places + int(max_places > 0)
+        width = integer_width + fraction
+        separator = ' ' * (1 + column_fraction - fraction)
+        return separator.join(f'{value:{width}.{places}f}' for value in values)
+
+    moment_label_width = label_width if decimal_places is not None else 0
+    indent = ' ' * (moment_label_width + 1) if decimal_places is not None else ''
+
+    ### WRITING LINES
+    lines = []
+    for symbol, site_label, xyz, site, highest, labeled in sites:
+        position_format, value_format = default_formats(highest, labeled)
+        position = format_values(xyz, coordinate_decimal_places, position_format)
+        lines.append(f'{site_label:<{label_width}} {position}   Type {symbol}  Rank {highest}')
         for rank, values in sorted(site.items()):
             labels = orient_component_labels(rank)
             if len(values) != len(labels):
                 raise ValueError(f'Rank {rank} requires {len(labels)} spherical components')
             if labeled:
-                lines.extend(f'{label} = {value:{value_format}}' for label, value in zip(labels, values))
+                for label, value in zip(labels, values):
+                    prefix = f'{label} ='
+                    moment = format_values([value], decimal_places, value_format)
+                    lines.append(f'{prefix:<{moment_label_width}} {moment}')
             else:
-                lines.append(' '.join(format(value, value_format) for value in values))
+                lines.append(indent + format_values(values, decimal_places, value_format))
         lines.append('')
+
+    ### WRITING FILE
     with open(filename, 'w', encoding='utf-8') as stream:
-        stream.write(f'! Multipole moments for {filename}\n! Based on DF-type: {type}\n')
+        stream.write(f'! Multipole moments for {filename}\n')
+        if str(type).strip().upper() in ('BS-ISA', 'GDMA'):
+            stream.write(f'! Based on DF-type: {type}\n')
+        if coordinate_decimal_places != decimal_places:
+            stream.write(f'! Coordinates use fixed-point notation with {coordinate_decimal_places} decimal places.\n')
+        if decimal_places is not None:
+            fields = 'coordinates and moments' if coordinate_decimal_places == decimal_places else 'moments'
+            example = format(0.00001234, f'.{decimal_places}f')
+            stream.write(f'! For readability, {fields} use fixed-point notation '
+                         f'with {decimal_places} decimal places (e.g. {example}).\n')
         stream.write('! Cartesian site coordinates (x, y, z) in bohr.\n')
         stream.write('! Stone real spherical moments in atomic units (e * bohr^l for rank l).\n')
         for rank in sorted(written_ranks):
@@ -556,15 +623,21 @@ class DistributedMultipoleMoments(multipoles_data):
             symmetrized=True, ordering=self.ordering, expansion_center=tuple(center),
         )
 
-    def write_orient_moment_file(self, output_file='mom_dummy.mom'):
-        """Write all sites as Stone spherical moments with coordinates in bohr."""
+    def write_orient_moment_file(self, output_file='mom_dummy.mom', *, decimal_places: int | None = None,
+                                coordinate_decimal_places: int | None = None, df_type: str = 'unspecified'):
+        """Write Stone spherical moments and bohr coordinates.
+
+        decimal_places applies to both unless coordinate_decimal_places overrides positions.
+        BS-ISA and GDMA exports include df_type in the header.
+        """
         ranks = {tag: rank for rank, tag in self.tag_to_rank.items()}
         moments = [{ranks[tag]: values for tag, values in site.items()}
                    for site in self.spherical_moments]
         atomic_numbers = [element_symbol_to_nuclear_charge(site) if isinstance(site, str) else site
                           for site in self.atom_types]
         coordinates = self.atom_coordinates * conversion_factor(self.length_units, Unit.BOHR)
-        custom_mtp_mom_file(output_file, atomic_numbers, moments, coordinates)
+        custom_mtp_mom_file(output_file, atomic_numbers, moments, coordinates, type=df_type, decimal_places=decimal_places,
+                            coordinate_decimal_places=coordinate_decimal_places)
         return output_file
 
     def flatten_moment(self,mom):
