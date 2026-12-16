@@ -1,6 +1,26 @@
 # property_objects
 Representation of properties with their object-oriented operations
 
+## Command line
+
+Use `qcp_objects` after installation or `python -m qcp_objects` with the
+package on your Python path. Command names are case-insensitive.
+
+```bash
+qcp_objects DMP --mom tests/data/H2.mom --grid tests/data/H2_idsurf.json -o h2.map.json
+qcp_objects ESP --trial h2.map.json --ref reference.map.json
+qcp_objects EXPORT
+qcp_objects EXPORT -f install/qcp_objects_env.yaml
+```
+
+DMP computes an electrostatic potential map. Use `--ranks max2` to include
+ranks through quadrupoles. ESP compares two maps and writes the difference
+to `test.map.json`. Both commands write `results.yaml` in the current directory.
+
+EXPORT writes `package_versions.yaml` for `qcp_objects` and `qcp_global_utils`.
+With `-f` it also writes a `test_*.yaml` copy with the dependency revision
+updated. Add `--in-place` to update just the supplied recipe.
+
 # Installaion
 
 Install into new conda environment:

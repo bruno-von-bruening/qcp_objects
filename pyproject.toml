@@ -16,6 +16,9 @@ classifiers = [
 [project.optional-dependencies]
 isa-grid = ["scipy"]
 
+[project.scripts]
+qcp_objects = "qcp_objects.cli:main"
+
 [tool.setuptools_scm]
 version_file = "src/qcp_objects/_version.py" # Make a version file (can the be used by this very package)
 
