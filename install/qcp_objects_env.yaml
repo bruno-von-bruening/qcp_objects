@@ -5,7 +5,12 @@ dependencies:
   - python=3.10
   - pydantic
   - numpy
+  - scipy
+  - rich
   - pyyaml
   - pip
   - pip:
     - rdkit
+    - pytest
+    - ..  # Install the checkout and its command-line script.
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_global_utils.git@4a2af964b

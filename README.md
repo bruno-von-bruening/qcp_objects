@@ -21,15 +21,32 @@ EXPORT writes `package_versions.yaml` for `qcp_objects` and `qcp_global_utils`.
 With `-f` it also writes a `test_*.yaml` copy with the dependency revision
 updated. Add `--in-place` to update just the supplied recipe.
 
-# Installaion
+## Installation and local Git hooks
 
-Install into new conda environment:
+From the repository root, create the environment and enable the hooks for this
+checkout. The recipe uses `..` to install the project from the parent of `install`.
+
+```bash
+(cd install && conda env create -f qcp_objects_env.yaml)
+conda activate qcp_objects
+git config --local core.hooksPath .githooks
 ```
-conda create -f qcPROP_env.yaml
-python3 -m pip install --upgrade build
-python3 -m build; python3 -m pip install .
-pip install qc-grid qc-iodata qc-gbasis
-```
+
+Both hooks use `conda run` to run in `qcp_objects` without changing the
+environment active in your shell. The pre-commit hook checks staged
+whitespace, imports modules from `src`, and stages an updated dependency pin
+when the installed `qcp_global_utils` build has a clean Git revision. Stage
+any edits to the recipe first.
+
+For each distinct commit at the tip of a ref being pushed, pre-push checks out
+that commit in a temporary directory. It removes any existing `test_qcp_objects`
+environment, recreates it from the committed `install/qcp_objects_env.yaml`,
+and runs `python -B -I -m pytest tests` against the installed package.
+Installation or test failures block the push. The last test environment remains
+available for inspection.
+
+Run `.githooks/pre-push` without arguments to test `HEAD` without pushing.
+Uncommitted edits are excluded. The same environment replacement applies.
 
 ## Optional dependency for unit conversions
 
