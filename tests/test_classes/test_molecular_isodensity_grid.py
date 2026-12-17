@@ -1,0 +1,96 @@
+import numpy as np
+import pytest
+
+from qcp_objects.objects.grids import molecular_isodensity_grid
+
+
+VERTICES = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+FACES = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]]
+
+
+@pytest.mark.parametrize(
+    ("faces", "closed"),
+    [
+        pytest.param(FACES, True, id="closed-tetrahedron"),
+        pytest.param([face[::-1] for face in FACES], True, id="reversed-tetrahedron"),
+        pytest.param(FACES[:-1], False, id="boundary"),
+        pytest.param([FACES[0][::-1], *FACES[1:]], False, id="inconsistent-winding"),
+        pytest.param(FACES * 2, False, id="four-occurrences-per-edge"),
+        pytest.param([[0, 0, 1], *FACES[1:]], False, id="self-edge"),
+        pytest.param([[0, 2, -1], *FACES[1:]], False, id="negative-index"),
+        pytest.param([[0, 2, 4], *FACES[1:]], False, id="out-of-range-index"),
+        pytest.param(np.asarray(FACES, dtype=float), False, id="float-indices"),
+        pytest.param(np.asarray(FACES, dtype=bool), False, id="boolean-indices"),
+        pytest.param([[0, 1, 2, 3]], False, id="non-triangle"),
+        pytest.param(np.empty((0, 3), dtype=int), False, id="empty-mesh"),
+    ],
+)
+def test_check_if_closed(faces, closed):
+    grid = molecular_isodensity_grid(
+        vertices=VERTICES, faces=faces, length_units="BOHR", iso_density_value=0.001,
+    )
+
+    assert grid.check_if_closed() is closed
+
+
+def test_expected_closed_bodies():
+    faces = np.array(FACES)
+    grid = molecular_isodensity_grid(
+        vertices=np.vstack([VERTICES, np.asarray(VERTICES) + 2]),
+        faces=np.vstack([faces, faces + 4]), length_units="BOHR", iso_density_value=0.001,
+    )
+    assert grid.check_if_closed(bodies=2)
+    assert not grid.check_if_closed(bodies=1)
+
+
+def test_torus_fails_genus_zero_triangle_check():
+    n = 4
+    indices = np.arange(n*n).reshape(n, n)
+    a, b = indices.ravel(), np.roll(indices, -1, axis=0).ravel()
+    c, d = np.roll(indices, (-1, -1), axis=(0, 1)).ravel(), np.roll(indices, -1, axis=1).ravel()
+    grid = molecular_isodensity_grid(
+        vertices=np.zeros((n*n, 3)), faces=np.vstack([np.column_stack([a, b, c]), np.column_stack([a, c, d])]),
+        length_units="BOHR", iso_density_value=0.001,
+    )
+    assert grid.check_if_closed()
+    assert not grid.check_if_closed(bodies=1)
+
+
+@pytest.mark.parametrize("suffix", [".json", ".json.xz"])
+def test_surface_and_values_hashes(tmp_path, suffix):
+    import hashlib
+    import json
+    import lzma
+    from qcp_objects.objects.grids import interaction_map
+
+    grid = molecular_isodensity_grid(vertices=VERTICES, faces=FACES, length_units="BOHR", iso_density_value=.001)
+    payload = grid.model_dump()
+    for key, triples, dtype in [("grid_points_sha256", VERTICES, "<f8"), ("triangles_sha256", FACES, "<i8")]:
+        assert payload[key] == hashlib.sha256(np.array(triples, dtype=dtype).tobytes()).hexdigest()
+    path = tmp_path / ("values" + suffix)
+    values = np.arange(4.0)
+    grid.provide_scalars(values, "kJ/mol").to_values_file(path)
+    opener = lzma.open if suffix.endswith(".xz") else open
+    with opener(path, "rt") as stream:
+        stored = json.load(stream)
+    assert "vertices" not in stored and "faces" not in stored
+    np.testing.assert_array_equal(interaction_map.from_values_file(path, grid).scalars, values)
+    for field, key in [("vertices", "grid_points_sha256"), ("faces", "triangles_sha256")]:
+        altered = grid.model_dump()
+        altered[field][0] = altered[field][1]
+        with pytest.raises(ValueError, match=key):
+            molecular_isodensity_grid(altered)
+    # Identical vertices and triangles still require the referenced area weights.
+    other = molecular_isodensity_grid(vertices=VERTICES, faces=FACES, length_units="BOHR",
+                                      weight_type="explicit", weights=[1, 2, 3, 4])
+    with pytest.raises(ValueError, match="weights_sha256"):
+        interaction_map.from_values_file(path, other)
+    grid.faces[0] = grid.faces[0, ::-1]
+    with pytest.raises(ValueError, match="triangles_sha256"):
+        interaction_map.from_values_file(path, grid)
+    grid.faces[0] = FACES[0]
+    stored["scalars"].pop()
+    with opener(path, "wt") as stream:
+        json.dump(stored, stream)
+    with pytest.raises(ValueError, match="one ESP value"):
+        interaction_map.from_values_file(path, grid)

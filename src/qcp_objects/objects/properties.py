@@ -1,5 +1,5 @@
 from . import *
-from .grids import molecular_isodensity_grid
+from .grids import TriangulatedSurface
 from qcp_objects.config import MAX_RANK
 from qcp_objects.config.units import LengthUnit, Unit, conversion_factor
 import copy
@@ -742,11 +742,11 @@ class DistributedMultipoleMoments(multipoles_data):
         # Check the grid
         if type(grid)==type(None):
             raise Exception(f"You have to provide a grid!")
-        elif isinstance(grid, molecular_isodensity_grid):
+        elif isinstance(grid, TriangulatedSurface):
             pass
         elif type(grid)==str:
             if os.path.isfile(grid):
-                grid=molecular_isodensity_grid(grid)
+                grid=TriangulatedSurface(grid)
             else:
                 raise Exception(f"Passed string but is not valid file {grid}")
         else:
@@ -778,11 +778,11 @@ class DistributedMultipoleMoments(multipoles_data):
                 else:
                     raise Exception(f"Rank \'{rk_tag}\' not in {mom}")
             total_scalars=sum(at_map)
-            total_map=grid.provide_scalars(total_scalars, energy_units='kj/mol')
+            total_map=grid.provide_scalars(total_scalars, energy_units='kJ/mol')
             total_map.gen_statistical_indicators()
             mol_esp.update({rk_tag : total_map})
         total_esp=np.sum(np.array([x.scalars for x in mol_esp.values()]), axis=0)
-        total_map=grid.provide_scalars(total_esp, energy_units='kj/mol')
+        total_map=grid.provide_scalars(total_esp, energy_units='kJ/mol')
         total_map.gen_statistical_indicators()
         return total_map, mol_esp
     def get_T_matrix(self, vectors, rank=None,  plus_facs=True):

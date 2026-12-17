@@ -1,74 +1,239 @@
 # Interaction maps
-from . import *
-from qcp_objects.config.units import WAVENUMBER_TO_KJ_MOL
+import hashlib
+from pathlib import Path
+from typing import Literal
 
-from qcp_objects.util.util import load_json
+from pydantic import Field, computed_field, model_validator
+from qcp_global_utils.environment.file_handling import dump_content_to_file
+
+from . import *
+from qcp_objects.config.units import WAVENUMBER_TO_KJ_MOL, conversion_factor
+
 from qcp_objects.util.import_helper import myBaseModel
 
-class molecular_isodensity_grid_meta(myBaseModel):
+class SurfaceMetadata(myBaseModel):
     num_vertices: int=-1
     num_faces: int=-1
-    iso_density_value: float
+    iso_density_value: float | None = None
 
-class molecular_isodensity_grid_data(myBaseModel):
+class TriangulatedSurface(myBaseModel):
+    """A triangular mesh with optional density-contour metadata and vertex weights."""
+
     input_file: str | None = None
     output_file: str | None = None
     vertices: mynpar
     length_units: str
     faces: mynpar
-    meta: molecular_isodensity_grid_meta
-    def __init__(self, *args, **kwargs):
-        if not 'iso_density_value' in kwargs.keys(): raise Exception(f"{kwargs.keys()}")
+    meta: SurfaceMetadata
+    weight_type: Literal["triangle_surfaces", "explicit"] = "triangle_surfaces"
+    weights: list[float] | None = Field(default=None, exclude=True)
 
-        meta_kwargs=dict()
-        for k,v in kwargs.items():
-            if k in molecular_isodensity_grid_meta.model_fields.keys():
-                meta_kwargs.update({k:v})
-        for k in meta_kwargs.keys():
-            del kwargs[k]
-        kwargs.update({'meta':molecular_isodensity_grid_meta(*args,**meta_kwargs)})
-        super().__init__(*args, **kwargs)
-        self.meta.num_vertices=len(self.vertices)
-        self.meta.num_faces=len(self.faces)
-    # What is this
-    #sites: List | None=None
-    #dic={}
-    #double_lines_di: dict | None=None
-
-class molecular_isodensity_grid(molecular_isodensity_grid_data):
-    def __init__(self,inp=None,  mode='grid', **kwargs):
-        if type(inp)==str:
-            read_file=False
-            if inp=='empty':
-                info={}
-            elif type(inp)==str:
-                assert os.path.isfile(inp), f"Input {inp} is not a file"
-                info=dict(input_file=inp)
-                assert inp.split('.')[-1] in ['map','grid','json'], f"No valid file extension {inp}"
-                read_file=True
-            else:
-                raise Exception()
-            if read_file:
-                info.update(self.read_file(inp))
-        elif type(inp)==dict:
-            info=self.process_dict(inp)
-        elif inp is None:
-            info={}
+    def __init__(self, inp=None, mode="grid", **kwargs):
+        # All supported input formats share one validation and metadata path.
+        if isinstance(inp, (str, Path)) and str(inp) != "empty":
+            path = str(inp)
+            if not os.path.isfile(path):
+                raise FileNotFoundError(path)
+            fields = {"input_file": path, **self.read_file(path)}
+        elif isinstance(inp, dict):
+            fields = self.process_dict(inp)
+        elif inp is None or isinstance(inp, str) and inp == "empty":
+            fields = {}
         else:
-            raise Exception(f"Unkown type of input: {type(input)}: {input}")
+            raise TypeError(f"Unsupported mesh input {type(inp).__name__}")
 
-        for key in list(set(info.keys()))+list(set(kwargs.keys())):
-            if key in info.keys() and key in kwargs:
-                if info[key]==kwargs[key] or any([x[key] is  None for x in [info, kwargs]]):
-                    del kwargs[key]
-                else:
-                    raise Exception(f"Contradicting keys (for key={key}): kwargs[{key}]={kwargs[key]}, info[{key}]={info[key]}")
-        super().__init__(**info, **kwargs)
+        # Preserve input-file fields when callers also supply equivalent values.
+        for key, value in kwargs.items():
+            if key not in fields:
+                fields[key] = value
+            elif value is not None and fields[key] is not None and not np.array_equal(value, fields[key]):
+                raise ValueError(f"Conflicting mesh field {key}")
+
+        # Normalize nested and legacy flat contour metadata before model validation.
+        metadata = fields.pop("meta", {})
+        metadata = metadata.model_dump() if isinstance(metadata, SurfaceMetadata) else dict(metadata)
+        for key in SurfaceMetadata.model_fields:
+            if key in fields:
+                metadata[key] = fields.pop(key)
+        fields["meta"] = SurfaceMetadata(**metadata)
+
+        # Decode weights and verify the geometry of saved meshes.
+        hashes = {k: fields.pop(k) for k in ("grid_points_sha256", "triangles_sha256", "weights_sha256") if k in fields}
+        stored = fields.pop("_weights", None)
+        rule = fields.get("weight_type", "triangle_surfaces")
+        if stored is not None and rule == "explicit" and "weights" not in fields:
+            fields["weights"] = stored.get(rule)
+        super().__init__(**fields)
+        self.meta.num_vertices = len(self.vertices)
+        self.meta.num_faces = len(self.faces)
+        if hashes:
+            self._verify_hashes(hashes)
+        if self.weight_type == "explicit" or stored is not None:
+            resolved = self.get_weights()
+            if stored is not None:
+                saved = np.asarray(stored.get(rule), dtype=float)
+                if saved.shape != resolved.shape:
+                    raise ValueError("Stored mesh weights have the wrong shape")
+                if not np.allclose(resolved, saved, rtol=1e-13, atol=0):
+                    # Earlier surface files stored the raw shares or explicit inputs.
+                    raw = self.vertix_area_part() if rule == "triangle_surfaces" else self.weights
+                    if not np.allclose(raw, saved, rtol=1e-13, atol=0):
+                        raise ValueError("Stored mesh weights disagree with the active weighting rule")
+
+    @computed_field
+    @property
+    def grid_points_sha256(self) -> str:
+        """SHA-256 of ordered xyz triples in bohr, C-order little-endian float64."""
+        points = np.asarray(self.vertices, dtype="<f8")
+        if points.ndim != 2 or points.shape[1] != 3:
+            raise ValueError("Expected three coordinates per grid point")
+        factor = conversion_factor(self.length_units, "BOHR")
+        if factor != 1:
+            points = points * factor
+        return hashlib.sha256(np.ascontiguousarray(points, dtype="<f8")).hexdigest()
+
+    @computed_field
+    @property
+    def triangles_sha256(self) -> str:
+        """SHA-256 of ordered, zero-based triangle triples in little-endian int64."""
+        faces = np.asarray(self.faces)
+        if faces.ndim != 2 or faces.shape[1] != 3 or faces.dtype.kind not in "iu":
+            raise ValueError("Expected three integer vertex indices per triangle")
+        if faces.size and (faces.min() < 0 or faces.max() >= len(self.vertices)):
+            raise ValueError("Triangle vertex index outside the surface")
+        return hashlib.sha256(np.ascontiguousarray(faces, dtype="<i8")).hexdigest()
+
+    def get_areas(self):
+        """Return one triangle area per face, in squared mesh units."""
+        # Validate connectivity before indexing the coordinate array.
+        vertices = np.asarray(self.vertices, dtype=float)
+        faces = np.asarray(self.faces)
+        if faces.ndim != 2 or faces.shape[1] != 3 or faces.dtype.kind not in "iu" or not faces.size:
+            raise ValueError("Expected a triangular surface to compute vertex area weights")
+        if faces.min() < 0 or faces.max() >= len(vertices):
+            raise ValueError("Triangle vertex index outside the surface")
+
+        # The cross-product magnitude is twice the triangle area.
+        a, b, c = vertices[faces].transpose(1, 0, 2)
+        return np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+
+    def vertix_area_part(self, vertex=None):
+        """Return one third of the incident triangle areas, for one vertex or all vertices."""
+        # Accumulate each face's three contributions in one pass.
+        areas = self.get_areas()
+        faces = np.asarray(self.faces)
+        if vertex is None:
+            return np.bincount(faces.ravel(), weights=np.repeat(areas / 3, 3), minlength=len(self.vertices))
+        if not isinstance(vertex, (int, np.integer)) or not 0 <= vertex < len(self.vertices):
+            raise IndexError("Vertex index outside the surface")
+        return areas[(faces == vertex).any(axis=1)].sum() / 3
+
+    def get_weights(self, weight_type=None):
+        """Return dimensionless per-vertex weights normalized to sum to one."""
+        # Choose raw surface-area shares or the supplied explicit weights.
+        rule = self.weight_type if weight_type is None else weight_type
+        if rule == "triangle_surfaces":
+            weights = self.vertix_area_part()
+        elif rule == "explicit":
+            weights = np.asarray(self.weights, dtype=float)
+        else:
+            raise ValueError(f"Unknown mesh weight type {rule!r}")
+        if (weights.shape != (len(self.vertices),) or not np.isfinite(weights).all()
+                or (weights < 0).any() or not weights.any()):
+            raise ValueError(f"{rule.capitalize()} weights require one finite nonnegative weight per vertex and positive total weight")
+
+        # Scaling first also handles finite explicit inputs whose unscaled sum would overflow.
+        if self.weight_type == "explicit" and abs(weights.sum(dtype=np.longdouble) - 1) <= np.finfo(float).eps:
+            return weights.copy()
+        scaled = weights / weights.max()
+        return scaled / scaled.sum()
+
+    @computed_field
+    @property
+    def _weights(self) -> dict[str, list[float]]:
+        """Surface weights indexed by quadrature rule, in vertex order."""
+        return {self.weight_type: self.get_weights().tolist()}
+
+    @computed_field
+    @property
+    def weights_sha256(self) -> str:
+        """SHA-256 of normalized vertex weights in order as little-endian float64."""
+        weights = np.ascontiguousarray(self.get_weights(), dtype="<f8")
+        return hashlib.sha256(weights.tobytes()).hexdigest()
+
+    def _verify_hashes(self, data):
+        for key in ("grid_points_sha256", "triangles_sha256", "weights_sha256"):
+            if data.get(key) != getattr(self, key):
+                raise ValueError(f"Surface {key} mismatch")
+
+    def check_if_closed(self, bodies: int | None = None) -> bool:
+        """Check oriented edge closure and, when requested, count genus-zero shells."""
+        try:
+            faces = np.asarray(self.faces)
+        except (TypeError, ValueError):
+            return False
+        if (
+            faces.ndim != 2 or faces.shape[1] != 3 or not faces.size
+            or not np.issubdtype(faces.dtype, np.integer)
+            or faces.min() < 0 or faces.max() >= len(self.vertices)
+        ):
+            return False
+
+        edges = faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
+        start, end = edges.T
+        if np.any(start == end):
+            return False
+
+        _, edge_ids, counts = np.unique(
+            np.sort(edges, axis=1), axis=0, return_inverse=True, return_counts=True,
+        )
+        ids = edge_ids.ravel()
+        if not np.all(counts == 2) or not np.all(np.bincount(ids, weights=start < end) == 1):
+            return False
+        if bodies is None:
+            return True
+        if isinstance(bodies, bool) or not isinstance(bodies, (int, np.integer)) or bodies < 1:
+            raise ValueError("bodies must be a positive integer")
+
+        # F = 2V - 4 for each closed, triangulated genus-zero body.
+        if len(faces) != 2 * len(self.vertices) - 4 * bodies:
+            return False
+
+        # Pair edge occurrences to traverse the three face neighbours of each triangle.
+        pairs = np.argsort(ids).reshape(-1, 2)
+        neighbours = np.empty(len(ids), dtype=np.intp)
+        neighbours[pairs] = pairs[:, ::-1] // 3
+        neighbours = neighbours.reshape(-1, 3)
+        visited = np.zeros(len(faces), dtype=bool)
+        used_vertices = np.zeros(len(self.vertices), dtype=bool)
+        shells = 0
+        for seed in range(len(faces)):
+            if visited[seed]:
+                continue
+            shells += 1
+            if shells > bodies:
+                return False
+            stack = [seed]
+            visited[seed] = True
+            component = []
+            while stack:
+                face = stack.pop()
+                component.append(face)
+                for adjacent in neighbours[face]:
+                    if not visited[adjacent]:
+                        visited[adjacent] = True
+                        stack.append(adjacent)
+            vertices = np.unique(faces[component])
+            if len(component) != 2 * len(vertices) - 4 or used_vertices[vertices].any():
+                return False
+            used_vertices[vertices] = True
+        return shells == bodies and bool(used_vertices.all())
+
     def read_file(self,inp):
         # Check extension and decide on mode
         units={}
 
-        extension=inp.split('.')[-1]
+        extension="json" if inp.endswith((".json.xz", ".json.gz")) else inp.split(".")[-1]
         if extension in ['grid']:
             mode='grid'
         elif extension in ['map']:
@@ -83,7 +248,7 @@ class molecular_isodensity_grid(molecular_isodensity_grid_data):
             info=self.process_dict(info)
         elif mode in ['json']:
             try:
-                info=load_json(inp)
+                info = load_json_or_yaml(inp)
                 try:
                     info=self.process_dict(info)
                 except Exception as ex:
@@ -99,10 +264,10 @@ class molecular_isodensity_grid(molecular_isodensity_grid_data):
         faces=info['faces']
         vertices=info['vertices']
         length_units = info['length_units']
-        iso_density_value=info['meta']['iso_density_value']
-        assert iso_density_value is not None, f"Isodensity value is None but needs to be definde: (check file: \'{inp}\')"
-        
+        iso_density_value = info.get("meta", {}).get("iso_density_value")
+
         return dict(
+            **{k: info[k] for k in ("grid_points_sha256", "triangles_sha256", "weights_sha256", "weight_type", "weights", "_weights") if k in info},
             vertices=vertices,
             length_units=length_units,
             iso_density_value=iso_density_value,
@@ -155,42 +320,138 @@ class molecular_isodensity_grid(molecular_isodensity_grid_data):
         new_map=interaction_map(inp=self , scalars=scalars, energy_units=energy_units)
         return new_map
 
+class IsodensitySurface(TriangulatedSurface):
+    """Electron densities evaluated at the vertices of a target contour."""
+
+    values: mynpar
+    density_units: Literal["e/bohr^3"] = "e/bohr^3"
+
+    def process_dict(self, info):
+        # Restore the density samples together with the inherited mesh fields.
+        fields = super().process_dict(info)
+        return {**fields, **{key: info[key] for key in ("values", "density_units") if key in info}}
+
+    @model_validator(mode="after")
+    def validate_density_samples(self):
+        # Require a positive contour and one finite electron density at every vertex.
+        target = self.meta.iso_density_value
+        if target is None or not np.isfinite(target) or target <= 0:
+            raise ValueError("Expected a positive finite target isodensity")
+        if self.values.shape != (len(self.vertices),) or not np.isfinite(self.values).all():
+            raise ValueError("Expected one finite density value per surface vertex")
+        return self
+
+    def get_triangulated_surf(self):
+        """Extract an independently mutable mesh with the same geometry and weights."""
+        fields = dict(vertices=self.vertices.copy(), faces=self.faces.copy(), length_units=self.length_units,
+                      weight_type=self.weight_type)
+        if self.weights is not None:
+            fields["weights"] = self.weights.copy()
+        return TriangulatedSurface(**fields)
+
+
+# Preserve imports and pickle lookup for the original mesh classes.
+molecular_isodensity_grid = TriangulatedSurface
+molecular_isodensity_grid_data = TriangulatedSurface
+molecular_isodensity_grid_meta = SurfaceMetadata
+
+
 class statistical_indicators(myBaseModel):
-    avr: float 
-    min: float 
+    """Statistics over vertex values with optional nonnegative integration weights."""
+
+    mean: float
+    min: float
     max: float
     rms: float
     abs: float
-    min_rel_avr: float 
-    max_rel_avr: float
     rms_rel_avr: float
     abs_rel_avr: float
-    def __init__(self,scalars):
-        avr=np.average(scalars)
-        min=np.min(scalars)
-        max=np.max(scalars)
-        min_rel_avr=min-avr
-        max_rel_avr=max-avr
-        def get_rmse(vals):
-            avr=np.average(vals)
-            return np.sqrt( np.average ( (vals-avr)**2 ) )
-        def get_abs(vals):
-            return np.average(np.abs(vals))
-        rms     = get_rmse(scalars)
-        abs     = get_abs(scalars)
-        rms_rel_avr     = get_rmse(scalars-avr)
-        abs_rel_avr     = get_abs(scalars-avr)
+    p95_rel_mean: float
+    abs_blw_avr: float | None
+    rmsd_below_mean: float | None
+    p95_abs_dev_below_mean: float | None
+    abs_abv_avr: float | None
+    rmsd_above_mean: float | None
+    p95_abs_dev_above_mean: float | None
 
+    def __init__(self, values=None, weights=None, **fields):
+        # Keep the original scalars keyword for callers supplying sample values.
+        if "scalars" in fields:
+            if values is not None:
+                raise ValueError("Supply values only once")
+            values = fields.pop("scalars")
+        # Accept statistics serialized by workers before the mean field was renamed.
+        if values is None:
+            if "avr" in fields:
+                fields.setdefault("mean", fields.pop("avr"))
+            super().__init__(**fields)
+            return
+
+        # Validate scalar values and discard zero-weight vertices from the integration support.
+        values = np.asarray(values, dtype=float)
+        if values.ndim != 1 or not values.size or not np.isfinite(values).all():
+            raise ValueError("Expected one finite ESP value per surface vertex")
+        weighted = weights is not None
+        weights = np.ones_like(values) if weights is None else np.asarray(weights, dtype=float)
+        if weights.shape != values.shape or not np.isfinite(weights).all() or (weights < 0).any() or not weights.any():
+            raise ValueError("Expected one finite nonnegative weight per value and positive total weight")
+        # Extrema describe every sampled vertex, including zero-weight vertices.
+        minimum, maximum = values.min(), values.max()
+        positive = weights > 0
+        values, weights = values[positive], weights[positive]
+
+        # Weighted percentiles use the smallest deviation covering 95% of the area.
+        def percentile(distances, area):
+            if not weighted:
+                return np.percentile(distances, 95, method="linear")
+            order = np.argsort(distances)
+            cumulative = np.cumsum(area[order])
+            return distances[order[np.searchsorted(cumulative, 0.95 * cumulative[-1])]]
+
+        mean = values[0] if np.all(values == values[0]) else np.average(values, weights=weights)
+        deviations = values - mean
+        absolute = np.abs(deviations)
+        rms = np.sqrt(np.average(deviations ** 2, weights=weights))
+
+        # Regional averages use the area of their own region and deviations from the global mean.
+        def regional_stats(mask):
+            if not mask.any():
+                return None, None, None
+            distances, area = absolute[mask], weights[mask]
+            return (np.average(distances, weights=area), np.sqrt(np.average(distances ** 2, weights=area)),
+                    percentile(distances, area))
+
+        below_abs, below_rms, below_p95 = regional_stats(deviations < 0)
+        above_abs, above_rms, above_p95 = regional_stats(deviations > 0)
         super().__init__(
-            avr=avr,min=min, max=max, rms=rms, abs=abs, 
-            min_rel_avr=min_rel_avr, max_rel_avr=max_rel_avr, rms_rel_avr=rms_rel_avr, abs_rel_avr=abs_rel_avr
+            mean=mean, min=minimum, max=maximum, abs=np.average(np.abs(values), weights=weights),
+            rms=rms, rms_rel_avr=rms, abs_rel_avr=np.average(absolute, weights=weights),
+            p95_rel_mean=percentile(absolute, weights),
+            abs_blw_avr=below_abs, rmsd_below_mean=below_rms, p95_abs_dev_below_mean=below_p95,
+            abs_abv_avr=above_abs, rmsd_above_mean=above_rms, p95_abs_dev_above_mean=above_p95,
         )
 
-        #pos_dev = [ x for x  in self.scalars if x>=average ]
-        #neg_dev = [ x for x in self.scalars if x<=average ]
-        #rmse_pos=get_rmse(pos_dev)
-        #rmse_neg=get_rmse(neg_dev)
-class interaction_map_data(molecular_isodensity_grid):
+
+class ESPValues(myBaseModel):
+    """Values-only electrostatic map referencing an ordered triangular mesh."""
+
+    grid_points_sha256: str
+    triangles_sha256: str
+    weights_sha256: str
+    num_vertices: int
+    energy_units: str
+    charge_violation: float | None = None
+    scalars: mynpar
+
+    @model_validator(mode="after")
+    def validate_vertex_values(self):
+        # The compact payload must contain one finite energy for each referenced vertex.
+        if self.scalars.shape != (self.num_vertices,) or not np.isfinite(self.scalars).all():
+            raise ValueError("Expected one ESP value per surface vertex, with all values finite")
+        return self
+
+
+class interaction_map_data(TriangulatedSurface):
     scalars: mynpar 
     statistics: statistical_indicators | None = None
     charge_violation: float|None=None
@@ -219,12 +480,12 @@ class interaction_map(interaction_map_data):
         other type should be packed in the correct dictinoary type"""
 
         # Get things in dictionary shape
-        if isinstance(inp, (interaction_map, molecular_isodensity_grid) ):
+        if isinstance(inp, (interaction_map, TriangulatedSurface) ):
             inp=inp.model_dump()
         elif isinstance(inp, dict):
             pass
         elif isinstance(inp, str):
-            inp=load_json_or_yaml(inp)
+            inp = load_json_or_yaml(inp)
         else:
             raise Exception(f"Unkown data type for input: {type(inp)}")
 
@@ -242,8 +503,30 @@ class interaction_map(interaction_map_data):
         
         # Initialize class
         super().__init__(inp=inp, scalars=scalars, energy_units=energy_units, charge_violation=charge_violation)
+    def to_values_file(self, path):
+        """Write surface references and per-vertex ESP to JSON, optionally XZ compressed."""
+        path = Path(path)
+        data = ESPValues(grid_points_sha256=self.grid_points_sha256, triangles_sha256=self.triangles_sha256, weights_sha256=self.weights_sha256,
+                    num_vertices=len(self.vertices), energy_units=self.energy_units,
+                    charge_violation=self.charge_violation, scalars=self.scalars)
+        dump_content_to_file(data.model_dump(), str(path), compact_json=True)
+        return path
+
+    @classmethod
+    def from_values_file(cls, path, surface):
+        """Attach values to the supplied grid after checking geometry and point count."""
+        path = Path(path)
+        if not isinstance(surface, TriangulatedSurface):
+            surface = TriangulatedSurface(str(surface))
+        data = ESPValues.model_validate(load_json_or_yaml(str(path)))
+        surface._verify_hashes(data.model_dump(include={"grid_points_sha256", "triangles_sha256", "weights_sha256"}))
+        if data.num_vertices != len(surface.vertices):
+            raise ValueError("Expected one ESP value per surface vertex")
+        return cls(inp=surface, scalars=data.scalars, energy_units=data.energy_units,
+                   charge_violation=data.charge_violation)
+
     def gen_statistical_indicators(self):
-        self.statistics=statistical_indicators(self.scalars)
+        self.statistics = statistical_indicators(values=self.scalars, weights=self.get_weights())
         return self.statistics.model_dump()
     @validate_call
     def to_file(self, onam: str|None, map_dir: bool=True, format:str='json'):
@@ -256,11 +539,13 @@ class interaction_map(interaction_map_data):
                 onam=self.output_file
             else:
                 onam='dummy'
+        if format.lower() == "json" and onam.endswith(".json.xz"):
+            self.to_values_file(onam)
+            self.output_file = os.path.realpath(onam)
+            return onam
         if format.lower() in ['json']:
             onam=onam.replace('.json','')+'.json'
-            dic=self.model_dump()
-            with open(onam,'w') as wr:
-                json.dump(dic, wr)
+            dump_content_to_file(self.model_dump(), onam)
         else:
             
             def make_line(xyz,eng):
@@ -324,8 +609,8 @@ class interaction_map(interaction_map_data):
 
                 if 'iso-dens' in onam.keys():
                     iso=f"_iso-{onam['iso-dens']}".strip('0').replace('.','p')
-                elif type(self.iso_density_value)!=type(None):
-                    iso='_iso-'+f"{self.iso_density_value}".strip('0').replace('.','p')
+                elif type(self.meta.iso_density_value)!=type(None):
+                    iso='_iso-'+f"{self.meta.iso_density_value}".strip('0').replace('.','p')
                 else:
                     iso=''
                 onam=f"{lead}{rank}{iso}.map"
