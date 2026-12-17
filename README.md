@@ -14,8 +14,8 @@ qcp_objects EXPORT -f install/qcp_objects_env.yaml
 ```
 
 DMP computes an electrostatic potential map. Use `--ranks max2` to include
-ranks through quadrupoles. ESP compares two maps and writes the difference
-to `test.map.json`. Both commands write `results.yaml` in the current directory.
+ranks through quadrupoles. DMP writes its report to `results.yml`. ESP compares
+two maps and writes the difference to `test.map.json` and its report to `results.yaml`.
 
 EXPORT writes `package_versions.yaml` for `qcp_objects` and `qcp_global_utils`.
 With `-f` it also writes a `test_*.yaml` copy with the dependency revision

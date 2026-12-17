@@ -1,6 +1,7 @@
 from . import *
 
 from typing import List
+from qcp_global_utils.environment.file_handling import dump_content_to_file, is_yaml_file
 from qcp_objects.objects.properties import DistributedMultipoleMoments
 
 # import sys,os; sys.path.insert(1,os.environ["PY_MODULES"])
@@ -15,7 +16,7 @@ from qcp_objects.objects.properties import DistributedMultipoleMoments
 
 @validate_call
 def calculate_esp_dmp(multipoles: file, grid: file, ranks: List[int]|str='all_available',
-                      ofile=None):
+                      ofile=None, *, results_file='results.yml', values_only=False):
     """"""
 
     # Read into py-objects 
@@ -23,7 +24,8 @@ def calculate_esp_dmp(multipoles: file, grid: file, ranks: List[int]|str='all_av
     grid=isod_grid_cl(grid)
     # Evaluate the moments
     total_grid, individual_grids=mom.eval_on_grid(grid, ranks=ranks)
-    final_file=total_grid.to_file(onam='test.map.json' if ofile is None else ofile,format='json')
+    output = ofile or 'test.map.json'
+    final_file = str(total_grid.to_values_file(output)) if values_only else total_grid.to_file(onam=output, format='json')
 
     results=dict(
         files={
@@ -34,9 +36,12 @@ def calculate_esp_dmp(multipoles: file, grid: file, ranks: List[int]|str='all_av
         }
     )
     # Drop the results
-    results_file='results.yaml'
-    with open(results_file, 'w') as wr:
-        yaml.safe_dump(results,wr)
+    if is_yaml_file(str(results_file)):
+        dump_content_to_file(results, str(results_file))
+    else:
+        # Callers can also supply a custom filename for their YAML report.
+        with open(results_file, 'w') as wr:
+            yaml.safe_dump(results, wr)
     print(f"Dropped results to {results_file}")
     return results_file
 

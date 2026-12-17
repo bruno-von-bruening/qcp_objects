@@ -3,6 +3,7 @@ import subprocess
 import sys
 
 import yaml
+from qcp_global_utils.environment.file_handling import load_json_or_yaml
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,6 +26,8 @@ def test_module_version(tmp_path):
 def test_compute_and_compare_maps(tmp_path):
     run_cli(tmp_path, "DMP", "--mom", DATA / "H2.mom", "--grid", DATA / "H2_idsurf.json",
             "--ranks", "max1", "-o", "h2.map.json")
+    dmp_report = load_json_or_yaml(tmp_path / "results.yml")
+    assert Path(dmp_report["files"]["map"]).name == "h2.map.json"
     run_cli(tmp_path, "esp", "--trial", "h2.map.json", "--ref", "h2.map.json")
     results = yaml.safe_load((tmp_path / "results.yaml").read_text())
     assert results["results"]["statistical_indicators"]["abs"] == 0
