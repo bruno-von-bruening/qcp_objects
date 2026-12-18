@@ -7,19 +7,19 @@ def test_percentiles_use_deviations_from_the_whole_surface_mean():
     # Whole-surface mean is 10, including the vertex exactly at the mean.
     stats = statistical_indicators([4, 8, 10, 11, 17])
     assert stats.mean == stats.abs == 10
-    assert stats.p95_rel_mean == pytest.approx(6.8)
-    assert stats.abs_blw_avr == stats.abs_abv_avr == 4
-    assert stats.rmsd_below_mean == pytest.approx(20 ** 0.5)
-    assert stats.rmsd_above_mean == 5
-    assert stats.p95_abs_dev_below_mean == pytest.approx(5.8)
-    assert stats.p95_abs_dev_above_mean == pytest.approx(6.7)
+    assert stats.p95_absd == pytest.approx(6.8)
+    assert stats.absd_blw == stats.absd_abv == 4
+    assert stats.rmsd_blw == pytest.approx(20 ** 0.5)
+    assert stats.rmsd_abv == 5
+    assert stats.p95_absd_blw == pytest.approx(5.8)
+    assert stats.p95_absd_abv == pytest.approx(6.7)
 
 
 def test_constant_surface_has_no_above_or_below_mean_vertices():
     stats = statistical_indicators([0.1, 0.1, 0.1])
-    assert stats.p95_rel_mean == 0
-    assert stats.abs_blw_avr is stats.rmsd_below_mean is stats.p95_abs_dev_below_mean is None
-    assert stats.abs_abv_avr is stats.rmsd_above_mean is stats.p95_abs_dev_above_mean is None
+    assert stats.p95_absd == 0
+    assert stats.absd_blw is stats.rmsd_blw is stats.p95_absd_blw is None
+    assert stats.absd_abv is stats.rmsd_abv is stats.p95_absd_abv is None
 
 
 def test_triangles_weight_surface_statistics_by_area():
@@ -44,10 +44,10 @@ def test_triangles_weight_surface_statistics_by_area():
     mapped = mesh.provide_scalars([0, 0, 12, 0], "kJ/mol")
     stats = mapped.gen_statistical_indicators()
     assert stats["mean"] == pytest.approx(1)
-    assert stats["rms"] == pytest.approx(11 ** 0.5)
-    assert stats["p95_rel_mean"] == 11
-    assert stats["abs_blw_avr"] == 1
-    assert stats["abs_abv_avr"] == 11
+    assert stats["rmsd"] == pytest.approx(11 ** 0.5)
+    assert stats["p95_absd"] == 11
+    assert stats["absd_blw"] == 1
+    assert stats["absd_abv"] == 11
 
 
 @pytest.mark.parametrize("weights", [[1], [-1, 2], [0, 0], [1, float("inf")]])
@@ -79,5 +79,23 @@ def test_zero_weight_extrema_are_reported_but_do_not_shift_mean_or_rms():
     stats = statistical_indicators(values=[-100, 0, 8, 100], weights=[0, 3, 1, 0])
     assert (stats.min, stats.max) == (-100, 100)
     assert stats.mean == 2
-    assert stats.rms == pytest.approx(12 ** 0.5)
-    assert stats.abs_blw_avr == 2 and stats.abs_abv_avr == 6
+    assert stats.rmsd == pytest.approx(12 ** 0.5)
+    assert stats.absd_blw == 2 and stats.absd_abv == 6
+
+
+def test_raw_and_centered_statistics_in_each_region():
+    # The global weighted mean is 1; the middle vertex belongs to neither region.
+    stats = statistical_indicators([-3, 1, 3], weights=[1, 1, 2]).model_dump()
+    expected = dict(mean=1, min=-3, max=3, mind=-4, maxd=2, abs=2.5, rms=7**0.5, p95_abs=3,
+                    absd=2, rmsd=6**0.5, p95_absd=4,
+                    abs_blw=3, rms_blw=3, p95_abs_blw=3, absd_blw=4, rmsd_blw=4, p95_absd_blw=4,
+                    abs_abv=3, rms_abv=3, p95_abs_abv=3, absd_abv=2, rmsd_abv=2, p95_absd_abv=2)
+    assert stats == pytest.approx(expected)
+
+
+def test_legacy_centered_rms_round_trip():
+    old = dict(mean=3, min=0, max=10, abs=3, rms=4, rms_rel_avr=4, abs_rel_avr=2)
+    restored = statistical_indicators(**old)
+    assert restored.rms == 5 and restored.rmsd == 4
+    assert restored.p95_abs is None
+    assert statistical_indicators(**restored.model_dump()) == restored

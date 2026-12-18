@@ -356,23 +356,45 @@ molecular_isodensity_grid_data = TriangulatedSurface
 molecular_isodensity_grid_meta = SurfaceMetadata
 
 
+LEGACY_STAT_FIELDS = {
+    "abs_rel_avr": "absd",
+    "rms_rel_avr": "rmsd",
+    "p95_rel_mean": "p95_absd",
+    "abs_blw_avr": "absd_blw",
+    "abs_abv_avr": "absd_abv",
+    "rmsd_below_mean": "rmsd_blw",
+    "rmsd_above_mean": "rmsd_abv",
+    "p95_abs_dev_below_mean": "p95_absd_blw",
+    "p95_abs_dev_above_mean": "p95_absd_abv",
+}
+
+
 class statistical_indicators(myBaseModel):
     """Statistics over vertex values with optional nonnegative integration weights."""
 
     mean: float
     min: float
     max: float
-    rms: float
+    mind: float
+    maxd: float
     abs: float
-    rms_rel_avr: float
-    abs_rel_avr: float
-    p95_rel_mean: float
-    abs_blw_avr: float | None
-    rmsd_below_mean: float | None
-    p95_abs_dev_below_mean: float | None
-    abs_abv_avr: float | None
-    rmsd_above_mean: float | None
-    p95_abs_dev_above_mean: float | None
+    rms: float
+    absd: float
+    rmsd: float
+    p95_abs: float | None = None
+    p95_absd: float | None = None
+    abs_blw: float | None = None
+    rms_blw: float | None = None
+    p95_abs_blw: float | None = None
+    absd_blw: float | None = None
+    rmsd_blw: float | None = None
+    p95_absd_blw: float | None = None
+    abs_abv: float | None = None
+    rms_abv: float | None = None
+    p95_abs_abv: float | None = None
+    absd_abv: float | None = None
+    rmsd_abv: float | None = None
+    p95_absd_abv: float | None = None
 
     def __init__(self, values=None, weights=None, **fields):
         # Keep the original scalars keyword for callers supplying sample values.
@@ -382,8 +404,19 @@ class statistical_indicators(myBaseModel):
             values = fields.pop("scalars")
         # Accept statistics serialized by workers before the mean field was renamed.
         if values is None:
-            if "avr" in fields:
-                fields.setdefault("mean", fields.pop("avr"))
+            if "rms_rel_avr" in fields:
+                # Historical rms was centered; omitted raw summaries cannot be reconstructed.
+                fields = fields.copy()
+                if "avr" in fields:
+                    fields.setdefault("mean", fields.pop("avr"))
+                fields["mind"] = fields["min"] - fields["mean"]
+                fields["maxd"] = fields["max"] - fields["mean"]
+                fields["rms"] = np.hypot(fields["mean"], fields["rms_rel_avr"])
+                for old, new in LEGACY_STAT_FIELDS.items():
+                    if old in fields:
+                        fields[new] = fields.pop(old)
+                for obsolete in ("min_rel_avr", "max_rel_avr"):
+                    fields.pop(obsolete, None)
             super().__init__(**fields)
             return
 
@@ -410,26 +443,24 @@ class statistical_indicators(myBaseModel):
 
         mean = values[0] if np.all(values == values[0]) else np.average(values, weights=weights)
         deviations = values - mean
-        absolute = np.abs(deviations)
-        rms = np.sqrt(np.average(deviations ** 2, weights=weights))
 
-        # Regional averages use the area of their own region and deviations from the global mean.
-        def regional_stats(mask):
-            if not mask.any():
-                return None, None, None
-            distances, area = absolute[mask], weights[mask]
-            return (np.average(distances, weights=area), np.sqrt(np.average(distances ** 2, weights=area)),
-                    percentile(distances, area))
+        # Summarize magnitudes and deviations using the area's own total weight.
+        def summarize(samples, offsets, area, suffix):
+            result = {}
+            for magnitudes, names in ((np.abs(samples), ("abs", "rms", "p95_abs")),
+                                      (np.abs(offsets), ("absd", "rmsd", "p95_absd"))):
+                average, rms, p95 = names
+                result[average + suffix] = np.average(magnitudes, weights=area)
+                result[rms + suffix] = np.sqrt(np.average(magnitudes ** 2, weights=area))
+                result[p95 + suffix] = percentile(magnitudes, area)
+            return result
 
-        below_abs, below_rms, below_p95 = regional_stats(deviations < 0)
-        above_abs, above_rms, above_p95 = regional_stats(deviations > 0)
-        super().__init__(
-            mean=mean, min=minimum, max=maximum, abs=np.average(np.abs(values), weights=weights),
-            rms=rms, rms_rel_avr=rms, abs_rel_avr=np.average(absolute, weights=weights),
-            p95_rel_mean=percentile(absolute, weights),
-            abs_blw_avr=below_abs, rmsd_below_mean=below_rms, p95_abs_dev_below_mean=below_p95,
-            abs_abv_avr=above_abs, rmsd_above_mean=above_rms, p95_abs_dev_above_mean=above_p95,
-        )
+        # Equal-to-mean vertices participate only in the whole-map summary.
+        summary = summarize(values, deviations, weights, "")
+        for suffix, mask in (("_blw", deviations < 0), ("_abv", deviations > 0)):
+            if mask.any():
+                summary.update(summarize(values[mask], deviations[mask], weights[mask], suffix))
+        super().__init__(mean=mean, min=minimum, max=maximum, mind=minimum - mean, maxd=maximum - mean, **summary)
 
 
 class ESPValues(myBaseModel):
