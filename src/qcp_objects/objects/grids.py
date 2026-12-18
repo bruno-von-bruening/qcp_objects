@@ -115,7 +115,10 @@ class TriangulatedSurface(myBaseModel):
 
         # The cross-product magnitude is twice the triangle area.
         a, b, c = vertices[faces].transpose(1, 0, 2)
-        return np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+        areas = np.linalg.norm(np.cross(b - a, c - a), axis=1) / 2
+        if not np.isfinite(areas).all() or (areas < 0).any():
+            raise ValueError("Triangle areas must be finite and nonnegative")
+        return areas
 
     def vertix_area_part(self, vertex=None):
         """Return one third of the incident triangle areas, for one vertex or all vertices."""
