@@ -368,12 +368,13 @@ class read_mom_file(file_reader):
                 element = re.fullmatch(r'([A-Z][a-z]?)_(?:[0-9]+)', ar[0])
                 at_type = element.group(1) if element else 'Not_Specified'
         
-            # Get coordiantes
+            # GDMA punches only z for a linear molecule on the z axis.
+            axial = len(ar) == 4 and ar[2].lower() == 'rank'
             try:
-                assert len(ar)>4, f"Expected line of at least 4 (to accomodate coordinates), got: {atom_data_line}"
-                xyz=np.array([ float(x) for x in ar[1:4]])*conversion
-            except Exception as ex:
-                raise Exception(f"Error in getting coordiantes for {atom_data_line}: {ex}")
+                coordinates = [0, 0, ar[1]] if axial else ar[1:4]
+                xyz = np.asarray(coordinates, dtype=float) * conversion
+            except ValueError as ex:
+                raise ValueError(f"Invalid coordinates in {atom_data_line}") from ex
 
             # Get the rank
             try:
@@ -410,6 +411,14 @@ class read_mom_file(file_reader):
                     moment_comps[index] = float(value)
             else:
                 moment_comps = np.asarray(tokens, dtype=float)
+                # The compact punch contains only Q(l,0) at each rank.
+                if axial:
+                    if len(moment_comps) != rank + 1:
+                        raise ValueError(f'{atom_data_line}: expected {rank + 1} axial components')
+                    expanded = np.zeros((rank + 1) ** 2)
+                    expanded[np.arange(rank + 1) ** 2] = moment_comps
+                    moment_comps = expanded
+
             # Split the moments
             expected = (rank + 1) ** 2
             if rank < 0 or len(moment_comps) != expected:

@@ -38,6 +38,20 @@ def test_mom_reader_rejects_extra_components(tmp_path):
         DistributedMultipoleMoments(path)
 
 
+def test_linear_gdma_punch(tmp_path):
+    # Axial GDMA stores just z and the m=0 component of each rank.
+    path = tmp_path / 'linear.mom'
+    path.write_text('H_01 1.4 Rank 5\n 0\n 1\n 2\n 3\n 4\n 5\n\n')
+    moments = DistributedMultipoleMoments(path)
+    np.testing.assert_allclose(moments.atom_coordinates, [[0, 0, 1.4]])
+    for rank, components in enumerate(moments.spherical_moments[0].values()):
+        np.testing.assert_allclose(components, [rank] + [0] * (2 * rank))
+
+    path.write_text('H_01 1.4 Rank 2\n 0\n 1\n\n')
+    with pytest.raises(ValueError, match='expected 3 axial components'):
+        DistributedMultipoleMoments(path)
+
+
 def test_distributed_multipoles_convert_all_ranks():
     path = Path(__file__).resolve().parents[1] / 'data' / 'H2.mom'
     spherical = DistributedMultipoleMoments(path)
