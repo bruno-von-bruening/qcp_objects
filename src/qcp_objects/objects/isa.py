@@ -76,18 +76,28 @@ class Stockholder_Partitioning(molecular_radial_basis):
         partition._converged = data.get('converged')
         return partition
 
-    def write_solution(self, path, converged=None, *, indent: int = 2):
-        """Save a YAML or JSON solution using the specified number of spaces for indentation."""
+    def write_solution(self, path, converged=None, *, indent: int = 2, sites=None, molecule_name="dummy"):
+        """Write portable YAML/JSON or a native Gaussian .ISA file.
+
+        For .ISA output, sites optionally supplies a CamCASP .sites path.
+        Missing convergence information is written as FALSE. Native files store
+        the fitted shape functions, not the initial coefficients or fit history.
+        """
+        path = Path(path)
+        status = self._converged if converged is None else converged
+        if path.suffix == ".ISA":
+            from .camcasp_isa import write_camcasp_isa
+
+            return write_camcasp_isa(self, path, sites=sites, molecule_name=molecule_name, converged=status)
+
         if isinstance(indent, bool) or not isinstance(indent, int) or indent < 1:
             raise ValueError('indent must be a positive integer')
-        path = Path(path)
         data = self.model_dump(mode='json')
         for site in data['basis_expansions']:
             if site.get('center') is None:
                 site.pop('center', None)
             if 'coefficients' in site:
                 site['final_coefficients'] = site.pop('coefficients')
-        status = self._converged if converged is None else converged
         if status is not None:
             data['converged'] = status
         if path.suffix.lower() in ('.yaml', '.yml'):
@@ -104,7 +114,7 @@ class Stockholder_Partitioning(molecular_radial_basis):
         elif path.suffix.lower() == '.json':
             path.write_text(json.dumps(data, indent=indent) + '\n', encoding='utf-8')
         else:
-            raise ValueError('Expected a .yaml, .yml or .json solution path')
+            raise ValueError('Expected a .yaml, .yml, .json or .ISA solution path')
         return path
 
     @classmethod
@@ -112,7 +122,14 @@ class Stockholder_Partitioning(molecular_radial_basis):
         """Load a portable stockholder solution or a legacy CamCASP/JSON solution."""
         path = Path(path)
         if path.suffix == '.ISA':
-            return cls(str(path))
+            from qcp_objects.file_readers.camcasp_reader import read_camcasp_solution
+
+            reader = read_camcasp_solution(str(path))
+            data = reader.dic
+            partition = cls(centers=data["coordinates"], atom_types=data["atom_types"],
+                            basis_expansions=data["atoms"])
+            partition._converged = reader.converged
+            return partition
         data = read_horton_mapping(path)
         if path.suffix.lower() == '.json' and 'shape_functions' in data:
             return cls(str(path))

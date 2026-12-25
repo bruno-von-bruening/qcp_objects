@@ -21,6 +21,24 @@ EXPORT writes `package_versions.yaml` for `qcp_objects` and `qcp_global_utils`.
 With `-f` it also writes a `test_*.yaml` copy with the dependency revision
 updated. Add `--in-place` to update just the supplied recipe.
 
+## Native CamCASP stockholder solutions
+
+```python
+from qcp_objects.objects.isa import Stockholder_Partitioning
+
+solution = Stockholder_Partitioning.from_file("solution.yaml")
+path = solution.write_solution("h2.ISA", molecule_name="h2")
+restored = Stockholder_Partitioning.from_file(path)
+```
+
+Native output supports uncontracted order-2 Gaussians in bohr. It rescales
+coefficients to preserve the shape functions under CamCASP normalization.
+Use `sites="h2.sites"` to match existing labels and check the site order,
+atom types and coordinates. Without that file the geometry supplies the labels.
+The writer marks unknown convergence as false. It writes the fitted Gaussian
+shape functions without a tail correction. Use YAML or JSON to retain initial
+coefficients or tabulated radial densities.
+
 ## Installation and local Git hooks
 
 From the repository root, create the environment and enable the hooks for this

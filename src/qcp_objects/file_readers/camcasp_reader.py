@@ -64,8 +64,7 @@ class read_camcasp_sites(camcasp_file_reader):
 
 
 
-class read_camcasp_solution(file_reader):
-    comtag='!'
+class read_camcasp_solution(camcasp_file_reader):
     def __init__(self, inp_fi):
         super().__init__(inp_fi)
         self.dic=self.read_camcasp_solution_file()
@@ -157,6 +156,15 @@ class read_camcasp_solution(file_reader):
 
         # Get atom blocks and extract values
         atom_start_stop_pairs=self.get_block('ATOM')
+        if not atom_start_stop_pairs:
+            raise ValueError("No ATOM blocks in CamCASP ISA solution")
+        self.converged = None
+        # The molecular flag precedes the per-atom convergence flags.
+        for line in self.lines_nocom[:atom_start_stop_pairs[0][0]]:
+            fields = line.upper().split()
+            if len(fields) == 2 and fields[0] == "ISA-CONVERGED":
+                self.converged = fields[1].strip(".") in {"T", "TRUE"}
+                break
         atoms=[]
         coordinates=[]
         atom_types=[]

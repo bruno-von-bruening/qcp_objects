@@ -92,3 +92,65 @@ def test_signed_slater_tails(partition, coefficients):
             partition.partition_weights(point)
     else:
         np.testing.assert_allclose(partition.partition_weights(point), [-0.5, 1.5])
+
+
+@pytest.mark.parametrize("converged", [True, False, None])
+def test_camcasp_solution_round_trip(partition, tmp_path, converged):
+    site = partition.basis_expansions[0]
+    site.exponent_scales = [[0.123456789123456], [1.71]]
+    site.exponent_orders = [[2], [2]]
+    site.normalizations = [[0.1234], [3.1]]
+    site.coefficients = [0.125, 0.3]
+    before = partition.model_dump()
+    path = partition.write_solution(tmp_path / "h2.ISA", molecule_name="h2", converged=converged)
+    text = path.read_text()
+    assert "BEGIN ATOM H_01" in text and "BEGIN ATOM H_02" in text
+    assert text.count("MOLECULE h2") == 3
+    assert partition.model_dump() == before
+    restored = Stockholder_Partitioning.from_file(path)
+    assert restored._converged is bool(converged)
+    assert restored.atom_types == partition.atom_types
+    np.testing.assert_array_equal(restored.centers, partition.centers)
+    points = [*partition.centers, [0.35, -0.5, 0.7], [2, 0, 3]]
+    for evaluate in ("promolecule", "partition_weights"):
+        np.testing.assert_allclose(getattr(restored, evaluate)(points),
+                                   getattr(partition, evaluate)(points), rtol=1e-14)
+    population = sum(c * n[0] * (np.pi / a[0]) ** 1.5 for c, n, a in
+                     zip(site.coefficients, site.normalizations, site.exponent_scales))
+    assert float(text.split("ISA-CHARGE")[1].split()[0]) == pytest.approx(population)
+
+
+def test_camcasp_site_labels(partition, tmp_path):
+    sites = tmp_path / "h2.sites"
+    sites.write_text("Sites\nHa 0 0 0 TYPE H\nHb 0 0 1 TYPE H\nEnd\n")
+    path = partition.write_solution(tmp_path / "h2.ISA", sites=sites)
+    text = path.read_text()
+    assert "BEGIN ATOM Ha" in text and "BEGIN ATOM Hb" in text
+    sites.write_text("Sites\nHa 0 0 1 TYPE H\nHb 0 0 0 TYPE H\nEnd\n")
+    with pytest.raises(ValueError, match="coordinates"):
+        partition.write_solution(path, sites=sites)
+    assert path.read_text() == text
+
+
+@pytest.mark.parametrize("field,value", [
+    ("exponent_orders", [[1]]),
+    ("exponent_scales", [[-1]]),
+    ("exponent_scales", [[1, 2]]),
+    ("normalizations", [[float("nan")]]),
+    ("coefficients", None),
+])
+def test_invalid_camcasp_basis(partition, tmp_path, field, value):
+    setattr(partition.basis_expansions[0], field, value)
+    path = tmp_path / "bad.ISA"
+    with pytest.raises(ValueError):
+        partition.write_solution(path)
+    assert not path.exists()
+
+
+def test_tabulated_isa_requires_portable_output(tmp_path):
+    grid = dict(radial_points=[0, 1], radial_weights=[0.1, 0.2], density=[1.0, 0.5])
+    partition = Stockholder_Partitioning.from_horton_output(
+        dict(method="ISA", coordinate_unit="bohr", numbers=[1], coordinates=[[0, 0, 0]], radial_grids=[grid])
+    )
+    with pytest.raises(ValueError, match="radial grid"):
+        partition.write_solution(tmp_path / "grid.ISA")
