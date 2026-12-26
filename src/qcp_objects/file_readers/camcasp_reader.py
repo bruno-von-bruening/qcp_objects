@@ -1,3 +1,5 @@
+from decimal import Decimal, InvalidOperation
+
 from . import *
 from .file_readers import file_reader
 from qcp_objects.config import MAX_RANK
@@ -62,6 +64,32 @@ class read_camcasp_sites(camcasp_file_reader):
         entries=self.lines_nocom[start+1:stop]
         return read_sites_block(entries)
 
+
+
+def _isa_coordinates(header, site):
+    """Keep the finer printed value of each Cartesian component in bohr."""
+    coords = next((line.split()[1:] for line in header if line.split()[:1] == ["COORDS"]), None)
+    if coords is None:
+        return list(map(float, site))
+    if len(coords) != 3:
+        raise ValueError("Expected three CamCASP ISA COORDS values")
+
+    # CamCASP prints COORDS to six decimal places and SITES to seven
+    # significant figures. The last printed digit sets each rounding interval.
+    result = []
+    for atom_text, site_text in zip(coords, site, strict=True):
+        try:
+            atom_value, site_value = Decimal(atom_text), Decimal(site_text)
+        except InvalidOperation as exc:
+            raise ValueError("Invalid CamCASP ISA coordinate") from exc
+        if not atom_value.is_finite() or not site_value.is_finite():
+            raise ValueError("Nonfinite CamCASP ISA coordinate")
+        atom_step = Decimal(1).scaleb(atom_value.as_tuple().exponent)
+        site_step = Decimal(1).scaleb(site_value.as_tuple().exponent)
+        if abs(atom_value - site_value) > (atom_step + site_step) / 2:
+            raise ValueError(f"Inconsistent ISA COORDS {atom_text} and SITES {site_text}")
+        result.append(float(atom_value if atom_step < site_step else site_value))
+    return result
 
 
 class read_camcasp_solution(camcasp_file_reader):
@@ -185,19 +213,14 @@ class read_camcasp_solution(camcasp_file_reader):
             assert len(atom_type)<3, f"Raise Exception, atom type longer than 2 charcters found {self.lines[type_lino]}"
             atom_types.append(atom_type)
 
-            # Get Coordinates
+            header = self.lines_nocom[start + 1:shape_block[0]]
             tag='SITES'
             shape_block=self.get_block(tag, block_range=[start,stop], occurence=1)[0]
             assert shape_block[1]-shape_block[0]-1==1, f"Block {tag} should only feature one line, but does not"
             lines=self.lines_nocom[shape_block[0]+1:shape_block[1]]
             ar=lines[0].split()
             assert len(ar)==8
-            index, tag, Z, x, y, z, type_tag, atom_type =ar
-            try:
-                x,y,z=[ float(a) for a  in [x,y,z]]
-            except Exception as e:
-                raise Exception(f"Could not convert xyz to floats:{[x,y,z]}")
-            coordinates.append([x,y,z])
+            coordinates.append(_isa_coordinates(header, ar[3:6]))
 
             tag='BASIS-FUNCTIONS'
             shape_block=self.get_block(tag, block_range=[start,stop], occurence=1)[0]

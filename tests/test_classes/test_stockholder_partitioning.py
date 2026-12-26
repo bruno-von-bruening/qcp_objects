@@ -120,6 +120,51 @@ def test_camcasp_solution_round_trip(partition, tmp_path, converged):
     assert float(text.split("ISA-CHARGE")[1].split()[0]) == pytest.approx(population)
 
 
+def test_camcasp_isa_coordinate_precision(partition, tmp_path):
+    # Native COORDS uses six decimal places, SITES seven significant figures.
+    path = partition.write_solution(tmp_path / "long.ISA")
+    lines = path.read_text().splitlines()
+    coords = iter(["-10.076552", "10.076568"])
+    sites = iter(["-0.1007655E+02", "0.1007657E+02"])
+    for i, line in enumerate(lines):
+        if line.strip().startswith("COORDS "):
+            lines[i] = f"    COORDS 0.123457 0.000000 {next(coords)}"
+        elif line.strip() == "BEGIN SITES":
+            fields = lines[i + 1].split()
+            fields[3:6] = ["0.1234567E+00", "0.0000000E+00", next(sites)]
+            lines[i + 1] = " ".join(fields)
+    path.write_text("\n".join(lines) + "\n")
+    expected = [[0.1234567, 0, -10.07655160], [0.1234567, 0, 10.07656800]]
+    centers = Stockholder_Partitioning.from_file(path).centers
+    np.testing.assert_allclose(centers, expected, rtol=0, atol=5e-7)
+    np.testing.assert_array_equal(np.asarray(centers)[:, 0], [0.1234567, 0.1234567])
+
+    path.write_text(path.read_text().replace("-10.076552", "-10.086552"))
+    with pytest.raises(ValueError, match="COORDS.*SITES"):
+        Stockholder_Partitioning.from_file(path)
+
+
+@pytest.mark.parametrize("coord, site, expected", [
+    ("-0.000000", "0.0000000E+00", 0.0),
+    ("0.000000", "-0.0000000E+00", 0.0),
+    ("-0.000000", "0.1234567E-06", 1.234567e-7),
+    ("0.000000", "-0.1234567E-06", -1.234567e-7),
+    ("-0.000001", "-0.5000000E-06", -5e-7),
+])
+def test_camcasp_coordinates_near_zero(coord, site, expected):
+    from qcp_objects.file_readers.camcasp_reader import _isa_coordinates
+
+    header = [f"COORDS {coord} 0.000000 0.000000"]
+    assert _isa_coordinates(header, [site, "0", "0"]) == [expected, 0, 0]
+
+
+def test_camcasp_coordinates_opposite_signs():
+    from qcp_objects.file_readers.camcasp_reader import _isa_coordinates
+
+    with pytest.raises(ValueError, match="COORDS.*SITES"):
+        _isa_coordinates(["COORDS -0.000002 0 0"], ["0.2000000E-05", "0", "0"])
+
+
 def test_camcasp_site_labels(partition, tmp_path):
     sites = tmp_path / "h2.sites"
     sites.write_text("Sites\nHa 0 0 0 TYPE H\nHb 0 0 1 TYPE H\nEnd\n")
