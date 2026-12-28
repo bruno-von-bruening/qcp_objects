@@ -7,6 +7,7 @@ from pydantic import Field, computed_field, model_validator
 from qcp_global_utils.environment.file_handling import dump_content_to_file
 
 from . import *
+from .surface_files import read_surface_file, write_surface_file
 from qcp_objects.config.units import WAVENUMBER_TO_KJ_MOL, conversion_factor
 
 from qcp_objects.util.import_helper import myBaseModel
@@ -230,6 +231,9 @@ class TriangulatedSurface(myBaseModel):
         return bodies is None or topology.num_bodies == bodies
 
     def read_file(self,inp):
+        if inp.endswith(".npz"):
+            return self.process_dict(read_surface_file(inp))
+
         # Check extension and decide on mode
         units={}
 
@@ -511,12 +515,16 @@ class interaction_map(interaction_map_data):
         other type should be packed in the correct dictinoary type"""
 
         # Get things in dictionary shape
-        if isinstance(inp, (interaction_map, TriangulatedSurface) ):
-            inp=inp.model_dump()
+        if isinstance(inp, interaction_map):
+            inp = inp.model_dump()
+        elif isinstance(inp, TriangulatedSurface):
+            # Share the ordered mesh arrays instead of serializing and parsing them for each map.
+            inp = dict(vertices=inp.vertices, faces=inp.faces, length_units=inp.length_units,
+                       meta=inp.meta, weight_type=inp.weight_type, weights=inp.weights)
         elif isinstance(inp, dict):
             pass
         elif isinstance(inp, str):
-            inp = load_json_or_yaml(inp)
+            inp = read_surface_file(inp)
         else:
             raise Exception(f"Unkown data type for input: {type(inp)}")
 
@@ -535,12 +543,12 @@ class interaction_map(interaction_map_data):
         # Initialize class
         super().__init__(inp=inp, scalars=scalars, energy_units=energy_units, charge_violation=charge_violation)
     def to_values_file(self, path):
-        """Write surface references and per-vertex ESP to JSON, optionally XZ compressed."""
+        """Write only surface references and per-vertex ESP to JSON or NPZ."""
         path = Path(path)
         data = ESPValues(grid_points_sha256=self.grid_points_sha256, triangles_sha256=self.triangles_sha256, weights_sha256=self.weights_sha256,
                     num_vertices=len(self.vertices), energy_units=self.energy_units,
                     charge_violation=self.charge_violation, scalars=self.scalars)
-        dump_content_to_file(data.model_dump(), str(path), compact_json=True)
+        write_surface_file(path, dict(data))
         return path
 
     @classmethod
@@ -549,7 +557,12 @@ class interaction_map(interaction_map_data):
         path = Path(path)
         if not isinstance(surface, TriangulatedSurface):
             surface = TriangulatedSurface(str(surface))
-        data = ESPValues.model_validate(load_json_or_yaml(str(path)))
+        return cls.from_values(read_surface_file(path), surface)
+
+    @classmethod
+    def from_values(cls, values, surface):
+        """Bind an already decoded payload to its verified mesh."""
+        data = ESPValues.model_validate(values)
         surface._verify_hashes(data.model_dump(include={"grid_points_sha256", "triangles_sha256", "weights_sha256"}))
         if data.num_vertices != len(surface.vertices):
             raise ValueError("Expected one ESP value per surface vertex")
