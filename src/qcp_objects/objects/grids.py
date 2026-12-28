@@ -177,7 +177,7 @@ class TriangulatedSurface(myBaseModel):
                 raise ValueError(f"Surface {key} mismatch")
 
     def closed_topology(self) -> SurfaceTopology:
-        """Measure connected shells and total genus, rejecting invalid closed meshes."""
+        """Measure connected surfaces and total genus, rejecting invalid closed meshes."""
         from scipy.sparse import csr_matrix
         from scipy.sparse.csgraph import connected_components
 
@@ -202,23 +202,23 @@ class TriangulatedSurface(myBaseModel):
         if not np.all(np.bincount(ids, weights=start < end) == 1):
             raise ValueError("Inconsistent triangle orientation")
 
-        # Flood the face graph through shared edges. A shared vertex alone cannot join shells.
+        # Flood the face graph through shared edges. A shared vertex alone cannot join surfaces.
         pairs = np.argsort(ids).reshape(-1, 2) // 3
         graph = csr_matrix((np.ones(len(pairs), dtype=bool), tuple(pairs.T)), shape=(len(faces), len(faces)))
         num_bodies, labels = connected_components(graph, directed=False)
         owners = np.full(len(self.vertices), -1, dtype=labels.dtype)
         owners[faces] = labels[:, None]
         if np.any(owners < 0) or np.any(owners[faces] != labels[:, None]):
-            raise ValueError("Each vertex must belong to exactly one shell")
+            raise ValueError("Each vertex must belong to exactly one surface")
 
-        # For each closed orientable shell, V - E + F = 2 - 2g and 2E = 3F.
+        # For each closed orientable surface, V - E + F = 2 - 2g and 2E = 3F.
         chi = np.bincount(owners) - np.bincount(labels) // 2
         if np.any(chi % 2) or np.any(chi > 2):
-            raise ValueError("Invalid Euler characteristic for a closed orientable shell")
+            raise ValueError("Invalid Euler characteristic for a closed orientable surface")
         return SurfaceTopology(int(num_bodies), int(num_bodies - chi.sum() // 2))
 
     def check_if_closed(self, bodies: int | None = None) -> bool:
-        """Check closure, optionally requiring exactly the given number of shells."""
+        """Check closure, optionally requiring exactly the given number of surfaces."""
         if bodies is not None and (
             isinstance(bodies, bool) or not isinstance(bodies, (int, np.integer)) or bodies < 1
         ):

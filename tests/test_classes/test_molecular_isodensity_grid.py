@@ -45,13 +45,13 @@ def test_expected_closed_bodies():
     assert not grid.check_if_closed(bodies=1)
 
 
-def test_shells_sharing_a_single_vertex_are_invalid():
-    # Keep vertex zero in common while giving the second shell three new vertices.
+def test_surfaces_sharing_a_single_vertex_are_invalid():
+    # Keep vertex zero in common while giving the second surface three new vertices.
     second = np.where(np.asarray(FACES) == 0, 0, np.asarray(FACES) + 3)
     grid = molecular_isodensity_grid(
         vertices=np.vstack([VERTICES, -np.eye(3)]), faces=np.vstack([FACES, second]), length_units="BOHR",
     )
-    with pytest.raises(ValueError, match="exactly one shell"):
+    with pytest.raises(ValueError, match="exactly one surface"):
         grid.closed_topology()
     assert not grid.check_if_closed()
 
@@ -72,7 +72,7 @@ def test_closed_torus_counts_as_one_body():
     assert grid.check_if_closed(bodies=1)
     assert not grid.check_if_closed(bodies=2)
 
-    # A separate tetrahedron adds a shell without increasing the total genus.
+    # A separate tetrahedron adds a surface without increasing the total genus.
     mixed = molecular_isodensity_grid(
         vertices=np.vstack([vertices, np.asarray(VERTICES) + 5]),
         faces=np.vstack([faces, np.asarray(FACES) + len(vertices)]), length_units="BOHR",
