@@ -38,6 +38,32 @@ def test_mom_reader_rejects_extra_components(tmp_path):
         DistributedMultipoleMoments(path)
 
 
+@pytest.mark.parametrize('ending', ['', '\n', '\n\n'])
+def test_gdma_last_site_without_separator(tmp_path, ending):
+    # A complete site is readable even when its last number is at EOF.
+    path = tmp_path / 'DMA_Z0_L5.mom'
+    path.write_text('! dma\n\nH_01 0 0 -1 Rank 0\n 0.1\n\nH_02 0 0 1 Rank 0\n -0.1' + ending)
+    moments = DistributedMultipoleMoments(path)
+    np.testing.assert_array_equal(moments.atom_coordinates, [[0, 0, -1], [0, 0, 1]])
+    np.testing.assert_allclose([site['mon'][0] for site in moments.spherical_moments], [0.1, -0.1])
+
+
+@pytest.mark.parametrize('content, reason', [
+    ('', 'Empty MOM file'),
+    ('! dma\n! Basis: sto-3g\n', 'No site records found'),
+    ('! dma\n\nbroken row\n', 'Expected a site with Rank on line 3'),
+    ('H_01 0 0 1 Rank 5\n 0.1', 'expected 36 spherical components through rank 5, got 1'),
+    ('H_01 0 0 1 Rank 5\n', 'No line for moments'),
+])
+def test_mom_error_includes_source_and_reason(tmp_path, content, reason):
+    path = tmp_path / 'DMA_Z0_L5.mom'
+    path.write_text(content)
+    with pytest.raises(ValueError) as error:
+        DistributedMultipoleMoments(path)
+    assert str(path) in str(error.value)
+    assert reason in str(error.value)
+
+
 def test_linear_gdma_punch(tmp_path):
     # Axial GDMA stores just z and the m=0 component of each rank.
     path = tmp_path / 'linear.mom'

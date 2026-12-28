@@ -303,71 +303,41 @@ class read_mom_file(file_reader):
         except ValueError as ex:
             raise ValueError(f'Cannot read data from {inp_fi}: {ex}') from ex
         except Exception as ex:
-            raise Exception(f"Cannot read data from {inp_fi}:") from ex
-    def extract_data(self):
-        """ The moment file is structure by a commented header and blocks describing sites """
-        # Orientation
-        empty_lines=self.get_line_no(match=r'[ -]*', fullmatch=True)
-        empty_lines+=self.get_line_no(match='', fullmatch=True)
-        empty_lines=sorted( list(set(empty_lines)) )
-        atom_lines=self.get_line_no(match=r'^\s*\S+\s+.*\brank\s+-?\d+\b', case_sensitive=False)
-        if len(atom_lines)<1:
-            raise Exception(f"Atom lines not found\n{self.input_file}")
+            raise ValueError(f"Cannot read data from {inp_fi}: {type(ex).__name__}: {ex}") from ex
 
-        all_lines=self.lines_no
-        
-        # check units
-        units_lines=self.get_line_no( match=r'units .*', fullmatch=True, case_sensitive=False)
-        units_set=False
-        for i in units_lines:
-            j,l=all_lines[i]
-            assert j==i, f"Internal logic broken {i} {j}"
-            if units_set: raise ValueError(f"Units set doubly? see lines {units_lines}")
-            vals=l.split()
-            if len(vals)==1: raise ValueError(f"No value on line: {l}")
-            elif len(vals)>2: raise ValueError(f"Multipoles values on line: {l}")
-            else: length_unit=vals[1].upper()
-
-            if length_unit=='BOHR':
-                self.input_length_units='BOHR'
-            elif length_unit=='ANGSTROM':
-                self.input_length_units='ANGSTROM'
-            else: raise Valuerror(f"Not recognized {length_unit}")
-
-        conversion=self.get_conversion_factor(self.input_length_units, self._internal_length_units)
-
-        
-
-        # Check if atom lines were recognized correctly
-        for i,e in enumerate(empty_lines):
-            if i+1 in empty_lines:
-                continue # multineline commen
-            elif i+1 in units_lines:
+    def _site_blocks(self):
+        # A site ends at the next header or EOF. GDMA need not write a final blank line.
+        blocks = []
+        units = None
+        for number, line in self.lines_num_nocom:
+            text = line.strip()
+            if not text or not text.strip('- '):
                 continue
-            elif i<len(empty_lines)-1:
-                # Skip if consecutive empty line
-                if empty_lines[i+1] == e+1:
-                    pass
-                # In case the document does not end after this line
-                elif e<len(self.lines)-1:
-                    if not e+1 in atom_lines:
-                        raise Exception(f"Line {e} ({self.lines[e]}) is empty expected something on line {e+1} but its empty. ({self.lines[e+1]})" +\
-                                f"Total lines {len(self.lines)}:\n{atom_lines}")
-            if i==len(empty_lines)-1:
-                if e!=len(self.lines)-1:
-                    raise Exception
+            if re.match(r'^units\b', text, re.IGNORECASE):
+                fields = text.upper().split()
+                if units is not None or len(fields) != 2 or fields[1] not in ('BOHR', 'ANGSTROM'):
+                    raise ValueError(f"Invalid or duplicate units on line {number + 1}: {text}")
+                units = fields[1]
+                continue
 
-        # Get the atom blocks
-        atom_entries=[]
-        for a in atom_lines:
-            check=False
-            for e in empty_lines:
-                if e>a:
-                    atom_entries.append( self.lines_num_nocom[a:e])
-                    check=True
-                    break
-            if not check:
-                raise Exception()
+            # Preserve the source line for diagnostics. Never drop unrecognized data.
+            if re.match(r'^\S+\s+.*\brank\s+-?\d+\b', text, re.IGNORECASE):
+                blocks.append([])
+            if not blocks:
+                raise ValueError(f"Expected a site with Rank on line {number + 1}, got {text[:120]!r}")
+            blocks[-1].append((number, line))
+
+        if not blocks:
+            header = next((line.strip() for line in reversed(self.lines) if line.strip()), None)
+            reason = f"No site records found, last line {header[:120]!r}" if header else "Empty MOM file"
+            raise ValueError(reason)
+        self.input_length_units = units or 'BOHR'
+        return blocks
+
+    def extract_data(self):
+        """Read the site headers and the spherical components below each one."""
+        atom_entries = self._site_blocks()
+        conversion = self.get_conversion_factor(self.input_length_units, self._internal_length_units)
 
         # Process the intervals
         atoms=[]
