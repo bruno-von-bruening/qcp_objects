@@ -39,20 +39,50 @@ def test_expected_closed_bodies():
         vertices=np.vstack([VERTICES, np.asarray(VERTICES) + 2]),
         faces=np.vstack([faces, faces + 4]), length_units="BOHR", iso_density_value=0.001,
     )
+    assert grid.closed_topology() == (2, 0)
+    assert grid.meta.num_bodies is None and grid.meta.genus is None
     assert grid.check_if_closed(bodies=2)
     assert not grid.check_if_closed(bodies=1)
 
 
-def test_torus_fails_genus_zero_triangle_check():
+def test_shells_sharing_a_single_vertex_are_invalid():
+    # Keep vertex zero in common while giving the second shell three new vertices.
+    second = np.where(np.asarray(FACES) == 0, 0, np.asarray(FACES) + 3)
+    grid = molecular_isodensity_grid(
+        vertices=np.vstack([VERTICES, -np.eye(3)]), faces=np.vstack([FACES, second]), length_units="BOHR",
+    )
+    with pytest.raises(ValueError, match="exactly one shell"):
+        grid.closed_topology()
+    assert not grid.check_if_closed()
+
+
+def test_closed_torus_counts_as_one_body():
     n = 4
     indices = np.arange(n*n).reshape(n, n)
     a, b = indices.ravel(), np.roll(indices, -1, axis=0).ravel()
     c, d = np.roll(indices, (-1, -1), axis=(0, 1)).ravel(), np.roll(indices, -1, axis=1).ravel()
-    grid = molecular_isodensity_grid(
-        vertices=np.zeros((n*n, 3)), faces=np.vstack([np.column_stack([a, b, c]), np.column_stack([a, c, d])]),
-        length_units="BOHR", iso_density_value=0.001,
-    )
+    # Wrap the periodic triangulation around a ring with a genuine through-hole.
+    u, v = np.indices((n, n)).reshape(2, -1) * (2 * np.pi / n)
+    radius = 2 + np.cos(v)
+    vertices = np.column_stack([radius * np.cos(u), radius * np.sin(u), np.sin(v)])
+    faces = np.vstack([np.column_stack([a, b, c]), np.column_stack([a, c, d])])
+    grid = molecular_isodensity_grid(vertices=vertices, faces=faces, length_units="BOHR", iso_density_value=0.001)
+    assert grid.closed_topology() == (1, 1)
     assert grid.check_if_closed()
+    assert grid.check_if_closed(bodies=1)
+    assert not grid.check_if_closed(bodies=2)
+
+    # A separate tetrahedron adds a shell without increasing the total genus.
+    mixed = molecular_isodensity_grid(
+        vertices=np.vstack([vertices, np.asarray(VERTICES) + 5]),
+        faces=np.vstack([faces, np.asarray(FACES) + len(vertices)]), length_units="BOHR",
+    )
+    assert mixed.closed_topology() == (2, 1)
+
+    # Reversed triangles and open boundaries still invalidate the mesh.
+    grid.faces[0] = grid.faces[0, ::-1]
+    assert not grid.check_if_closed(bodies=1)
+    grid.faces = grid.faces[1:]
     assert not grid.check_if_closed(bodies=1)
 
 

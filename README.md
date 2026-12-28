@@ -21,6 +21,18 @@ EXPORT writes `package_versions.yaml` for `qcp_objects` and `qcp_global_utils`.
 With `-f` it also writes a `test_*.yaml` copy with the dependency revision
 updated. Add `--in-place` to update just the supplied recipe.
 
+## Closed triangle meshes
+
+`mesh.closed_topology()` measures a triangulated surface and returns
+`(num_bodies, genus)`. Bodies are shells connected through triangle edges.
+Genus is the total number of tunnels across those shells. Invalid meshes
+raise `ValueError`. For a boolean test, use `mesh.check_if_closed()` or
+`mesh.check_if_closed(bodies=1)` to also require a single shell.
+
+Files produced by qcp_dens can carry these measurements in `mesh.meta.num_bodies`
+and `mesh.meta.genus`. Older files may lack both fields. Call `closed_topology()`
+to recompute them from the faces after editing a mesh.
+
 ## Native CamCASP stockholder solutions
 
 ```python

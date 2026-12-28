@@ -1,7 +1,7 @@
 # Interaction maps
 import hashlib
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from pydantic import Field, computed_field, model_validator
 from qcp_global_utils.environment.file_handling import dump_content_to_file
@@ -11,9 +11,16 @@ from qcp_objects.config.units import WAVENUMBER_TO_KJ_MOL, conversion_factor
 
 from qcp_objects.util.import_helper import myBaseModel
 
+class SurfaceTopology(NamedTuple):
+    num_bodies: int
+    genus: int
+
+
 class SurfaceMetadata(myBaseModel):
     num_vertices: int=-1
     num_faces: int=-1
+    num_bodies: int | None = Field(default=None, ge=1)
+    genus: int | None = Field(default=None, ge=0)
     iso_density_value: float | None = None
 
 class TriangulatedSurface(myBaseModel):
@@ -169,68 +176,58 @@ class TriangulatedSurface(myBaseModel):
             if data.get(key) != getattr(self, key):
                 raise ValueError(f"Surface {key} mismatch")
 
-    def check_if_closed(self, bodies: int | None = None) -> bool:
-        """Check oriented edge closure and, when requested, count genus-zero shells."""
-        try:
-            faces = np.asarray(self.faces)
-        except (TypeError, ValueError):
-            return False
-        if (
-            faces.ndim != 2 or faces.shape[1] != 3 or not faces.size
-            or not np.issubdtype(faces.dtype, np.integer)
-            or faces.min() < 0 or faces.max() >= len(self.vertices)
-        ):
-            return False
+    def closed_topology(self) -> SurfaceTopology:
+        """Measure connected shells and total genus, rejecting invalid closed meshes."""
+        from scipy.sparse import csr_matrix
+        from scipy.sparse.csgraph import connected_components
 
+        # Validate vertex references before using them as array indices.
+        faces = np.asarray(self.faces)
+        if (faces.ndim != 2 or faces.shape[1] != 3 or not faces.size
+                or not np.issubdtype(faces.dtype, np.integer)
+                or faces.min() < 0 or faces.max() >= len(self.vertices)):
+            raise ValueError("Expected triangles with valid vertex indices")
+
+        # Each edge must be shared by two faces traversing it in opposite directions.
         edges = faces[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2)
         start, end = edges.T
         if np.any(start == end):
-            return False
-
+            raise ValueError("Triangle contains a repeated vertex")
         _, edge_ids, counts = np.unique(
             np.sort(edges, axis=1), axis=0, return_inverse=True, return_counts=True,
         )
         ids = edge_ids.ravel()
-        if not np.all(counts == 2) or not np.all(np.bincount(ids, weights=start < end) == 1):
-            return False
-        if bodies is None:
-            return True
-        if isinstance(bodies, bool) or not isinstance(bodies, (int, np.integer)) or bodies < 1:
+        if not np.all(counts == 2):
+            raise ValueError("Every edge must belong to exactly two triangles")
+        if not np.all(np.bincount(ids, weights=start < end) == 1):
+            raise ValueError("Inconsistent triangle orientation")
+
+        # Flood the face graph through shared edges. A shared vertex alone cannot join shells.
+        pairs = np.argsort(ids).reshape(-1, 2) // 3
+        graph = csr_matrix((np.ones(len(pairs), dtype=bool), tuple(pairs.T)), shape=(len(faces), len(faces)))
+        num_bodies, labels = connected_components(graph, directed=False)
+        owners = np.full(len(self.vertices), -1, dtype=labels.dtype)
+        owners[faces] = labels[:, None]
+        if np.any(owners < 0) or np.any(owners[faces] != labels[:, None]):
+            raise ValueError("Each vertex must belong to exactly one shell")
+
+        # For each closed orientable shell, V - E + F = 2 - 2g and 2E = 3F.
+        chi = np.bincount(owners) - np.bincount(labels) // 2
+        if np.any(chi % 2) or np.any(chi > 2):
+            raise ValueError("Invalid Euler characteristic for a closed orientable shell")
+        return SurfaceTopology(int(num_bodies), int(num_bodies - chi.sum() // 2))
+
+    def check_if_closed(self, bodies: int | None = None) -> bool:
+        """Check closure, optionally requiring exactly the given number of shells."""
+        if bodies is not None and (
+            isinstance(bodies, bool) or not isinstance(bodies, (int, np.integer)) or bodies < 1
+        ):
             raise ValueError("bodies must be a positive integer")
-
-        # F = 2V - 4 for each closed, triangulated genus-zero body.
-        if len(faces) != 2 * len(self.vertices) - 4 * bodies:
+        try:
+            topology = self.closed_topology()
+        except (TypeError, ValueError):
             return False
-
-        # Pair edge occurrences to traverse the three face neighbours of each triangle.
-        pairs = np.argsort(ids).reshape(-1, 2)
-        neighbours = np.empty(len(ids), dtype=np.intp)
-        neighbours[pairs] = pairs[:, ::-1] // 3
-        neighbours = neighbours.reshape(-1, 3)
-        visited = np.zeros(len(faces), dtype=bool)
-        used_vertices = np.zeros(len(self.vertices), dtype=bool)
-        shells = 0
-        for seed in range(len(faces)):
-            if visited[seed]:
-                continue
-            shells += 1
-            if shells > bodies:
-                return False
-            stack = [seed]
-            visited[seed] = True
-            component = []
-            while stack:
-                face = stack.pop()
-                component.append(face)
-                for adjacent in neighbours[face]:
-                    if not visited[adjacent]:
-                        visited[adjacent] = True
-                        stack.append(adjacent)
-            vertices = np.unique(faces[component])
-            if len(component) != 2 * len(vertices) - 4 or used_vertices[vertices].any():
-                return False
-            used_vertices[vertices] = True
-        return shells == bodies and bool(used_vertices.all())
+        return bodies is None or topology.num_bodies == bodies
 
     def read_file(self,inp):
         # Check extension and decide on mode
@@ -267,13 +264,13 @@ class TriangulatedSurface(myBaseModel):
         faces=info['faces']
         vertices=info['vertices']
         length_units = info['length_units']
-        iso_density_value = info.get("meta", {}).get("iso_density_value")
+        metadata = info.get("meta", {})
 
         return dict(
             **{k: info[k] for k in ("grid_points_sha256", "triangles_sha256", "weights_sha256", "weight_type", "weights", "_weights") if k in info},
             vertices=vertices,
             length_units=length_units,
-            iso_density_value=iso_density_value,
+            meta={key: metadata[key] for key in SurfaceMetadata.model_fields if key in metadata},
             faces=faces,
         )
 
@@ -347,7 +344,7 @@ class IsodensitySurface(TriangulatedSurface):
     def get_triangulated_surf(self):
         """Extract an independently mutable mesh with the same geometry and weights."""
         fields = dict(vertices=self.vertices.copy(), faces=self.faces.copy(), length_units=self.length_units,
-                      weight_type=self.weight_type)
+                      meta=self.meta, weight_type=self.weight_type)
         if self.weights is not None:
             fields["weights"] = self.weights.copy()
         return TriangulatedSurface(**fields)
