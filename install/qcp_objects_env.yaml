@@ -13,4 +13,4 @@ dependencies:
     - rdkit
     - pytest
     - ..  # Install the checkout and its command-line script.
-    - git+ssh://git@github.com/bruno-von-bruening/qcp_global_utils.git@e988169d5
+    - git+ssh://git@github.com/bruno-von-bruening/qcp_global_utils.git@0698da682
