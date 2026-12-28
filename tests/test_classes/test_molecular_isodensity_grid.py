@@ -8,20 +8,22 @@ VERTICES = [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
 FACES = [[0, 2, 1], [0, 1, 3], [1, 2, 3], [2, 0, 3]]
 
 
-def test_surface_and_compact_map_npz(tmp_path):
+@pytest.mark.parametrize("suffix", ["npz", "json.gz", "yml", "yaml.xz"])
+def test_surface_and_compact_map(tmp_path, suffix):
     from qcp_objects.objects.grids import TriangulatedSurface, interaction_map
     from qcp_objects.objects.surface_files import read_surface_file, write_surface_file
 
     # Keep one shared mesh and a potential that references its ordering.
     mesh = TriangulatedSurface(vertices=VERTICES, faces=FACES, length_units="BOHR", genus=0, num_bodies=1)
-    path = write_surface_file(tmp_path / "mesh.npz", mesh.model_dump())
+    path = write_surface_file(tmp_path / f"mesh.{suffix}", mesh.model_dump())
     restored = TriangulatedSurface(path)
     assert restored.meta == mesh.meta
     assert restored.weights_sha256 == mesh.weights_sha256
     mapped = mesh.provide_scalars(np.arange(4, dtype=float), "kJ/mol")
-    values = mapped.to_values_file(tmp_path / "map.npz")
-    with np.load(values, allow_pickle=False) as data:
-        assert set(data.files) == {"scalars", "metadata"}
+    values = mapped.to_values_file(tmp_path / f"map.{suffix}")
+    if suffix == "npz":
+        with np.load(values, allow_pickle=False) as data:
+            assert set(data.files) == {"scalars", "metadata"}
     np.testing.assert_array_equal(interaction_map.from_values_file(values, path).scalars, mapped.scalars)
 
     # Conversion preserves the same geometry checks in either format.

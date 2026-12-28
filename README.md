@@ -4,7 +4,7 @@ Representation of properties with their object-oriented operations
 ## Surface and ESP files
 
 `TriangulatedSurface("mesh.npz")` and `interaction_map.from_values_file("map.npz", mesh)`
-accept uncompressed NumPy archives as well as JSON and JSON/XZ. A compact map
+accept uncompressed NumPy archives as well as JSON and YAML (plain, XZ or gzip). A compact map
 stores its scalar array with the unit, vertex count, charge error and ordered
 mesh hashes. The reader verifies these hashes before attaching the values.
 Use `mapped.to_values_file("map.npz")` to write a compact map. The numeric

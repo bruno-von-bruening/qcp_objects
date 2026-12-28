@@ -230,38 +230,12 @@ class TriangulatedSurface(myBaseModel):
             return False
         return bodies is None or topology.num_bodies == bodies
 
-    def read_file(self,inp):
-        if inp.endswith(".npz"):
-            return self.process_dict(read_surface_file(inp))
-
-        # Check extension and decide on mode
-        units={}
-
-        extension="json" if inp.endswith((".json.xz", ".json.gz")) else inp.split(".")[-1]
-        if extension in ['grid']:
-            mode='grid'
-        elif extension in ['map']:
-            mode='map'
-        elif extension in ['json']:
-            mode='json'
-        else:
-            raise Exception(f"Do not know how to handle file extension {extension}: {inp}")
-        
-        if mode in ['grid','map']:
-            info=read_map_file(inp, mode=mode)
-            info=self.process_dict(info)
-        elif mode in ['json']:
-            try:
-                info = load_json_or_yaml(inp)
-                try:
-                    info=self.process_dict(info)
-                except Exception as ex:
-                    raise Exception(f"Problem in processing data obtained from {inp}: {ex}")
-            except Exception as ex:
-                raise Exception(f"Problem when processing {inp} as json: {ex}")
-        else:
-            raise Exception(f"Did not implement mode {mode}")
-        return info
+    def read_file(self, inp):
+        # Preserve the legacy text readers alongside the structured surface formats.
+        mode = Path(inp).suffix.lstrip(".")
+        if mode in ("grid", "map"):
+            return self.process_dict(read_map_file(inp, mode=mode))
+        return self.process_dict(read_surface_file(inp))
 
     def process_dict(self,info):
         #assert 'data_type' in info.keys(), f"Excpectyed key \'data_type\' in {inp}"
