@@ -118,7 +118,7 @@ class Stockholder_Partitioning(molecular_radial_basis):
         return path
 
     @classmethod
-    def from_file(cls, path):
+    def from_file(cls, path, *, grid_factory=None):
         """Load a portable stockholder solution or a legacy CamCASP/JSON solution."""
         path = Path(path)
         if path.suffix == '.ISA':
@@ -134,7 +134,9 @@ class Stockholder_Partitioning(molecular_radial_basis):
         if path.suffix.lower() == '.json' and 'shape_functions' in data:
             return cls(str(path))
         converged = data.pop('converged', None)
-        if data.get('representation') == 'radial_grid':
+        if data.get('representation') == 'radial_samples':
+            partition = ISASamples.model_validate(data).expand(grid_factory)
+        elif data.get('representation') == 'radial_grid':
             partition = ISAStockholder.model_validate(data)
         else:
             for site in data['basis_expansions']:
@@ -239,7 +241,33 @@ class RadialDensity(BaseModel):
     def evaluate(self, radii):
         from scipy.interpolate import CubicSpline
 
-        return radii, CubicSpline(self.radial_points, self.density)(radii) + 1e-100
+        # Other atoms can sample beyond this mesh. Cubic extrapolation there can
+        # produce negative tails or growing densities even for a decaying fit.
+        points = np.clip(radii, self.radial_points[0], self.radial_points[-1])
+        values = CubicSpline(self.radial_points, self.density)(points)
+        values = np.where(np.asarray(radii) > self.radial_points[-1], 0.0, values)
+        return radii, np.maximum(values, 0.0) + 1e-100
+
+
+class ISASamples(BaseModel):
+    """ISA profiles transported without repeating the quadrature at every site."""
+    representation: Literal['radial_samples'] = 'radial_samples'
+    atom_types: list[str]
+    centers: list[tuple[float, float, float]]
+    radial: dict
+    densities: list[list[float]]
+
+    def expand(self, grid_factory):
+        # The integration grid may differ from the original partitioning grid.
+        if grid_factory is None:
+            raise ValueError("Compact ISA samples require a grid factory")
+        radial = grid_factory(radial=self.radial).radial
+        sites = []
+        for symbol, density in zip(self.atom_types, self.densities, strict=True):
+            mesh = radial.build(element_symbol_to_nuclear_charge(symbol))
+            sites.append(RadialDensity(radial_points=mesh.points, radial_weights=mesh.weights,
+                                       density=density))
+        return ISAStockholder(atom_types=self.atom_types, centers=self.centers, basis_expansions=sites)
 
 
 class ISAStockholder(Stockholder_Partitioning):

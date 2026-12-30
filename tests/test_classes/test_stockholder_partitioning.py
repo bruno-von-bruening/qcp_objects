@@ -20,6 +20,18 @@ def partition():
     )
 
 
+def test_isa_radial_tail():
+    from qcp_objects.objects.isa import RadialDensity
+
+    # A neighboring atom can be farther away than the largest tabulated radius.
+    site = RadialDensity(radial_points=[0.1, 0.3, 0.6, 1.0], radial_weights=[0.1] * 4,
+                         density=[1.0, 0.1, 0.001, 1e-10])
+    _, values = site.evaluate(np.array([0.0, 0.1, 0.3, 0.5, 0.6, 3.0]))
+    assert np.all(values > 0)
+    np.testing.assert_allclose(values[[0, 1, 2, 4]], [1.0, 1.0, 0.1, 0.001])
+    assert values[-1] == 1e-100
+
+
 def test_partition_weights(partition):
     np.testing.assert_allclose(partition.partition_weights([0.0, 0.0, 0.5]), [0.5, 0.5])
 
