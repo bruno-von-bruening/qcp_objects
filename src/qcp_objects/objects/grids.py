@@ -411,33 +411,38 @@ class statistical_indicators(myBaseModel):
         positive = weights > 0
         values, weights = values[positive], weights[positive]
 
-        # Weighted percentiles use the smallest deviation covering 95% of the area.
-        def percentile(distances, area):
-            if not weighted:
-                return np.percentile(distances, 95, method="linear")
-            order = np.argsort(distances)
-            cumulative = np.cumsum(area[order])
-            return distances[order[np.searchsorted(cumulative, 0.95 * cumulative[-1])]]
-
         mean = values[0] if np.all(values == values[0]) else np.average(values, weights=weights)
         deviations = values - mean
 
-        # Summarize magnitudes and deviations using the area's own total weight.
-        def summarize(samples, offsets, area, suffix):
-            result = {}
-            for magnitudes, names in ((np.abs(samples), ("abs", "rms", "p95_abs")),
-                                      (np.abs(offsets), ("absd", "rmsd", "p95_absd"))):
-                average, rms, p95 = names
-                result[average + suffix] = np.average(magnitudes, weights=area)
-                result[rms + suffix] = np.sqrt(np.average(magnitudes ** 2, weights=area))
-                result[p95 + suffix] = percentile(magnitudes, area)
-            return result
-
         # Equal-to-mean vertices participate only in the whole-map summary.
-        summary = summarize(values, deviations, weights, "")
+        regions = {"": slice(None)}
         for suffix, mask in (("_blw", deviations < 0), ("_abv", deviations > 0)):
             if mask.any():
-                summary.update(summarize(values[mask], deviations[mask], weights[mask], suffix))
+                regions[suffix] = mask
+
+        # Sort each magnitude once. A subsequence keeps the same ordering.
+        summary = {}
+        for samples, kind in ((values, ""), (deviations, "d")):
+            distances = np.abs(samples)
+            order = np.argsort(distances) if weighted else None
+            for suffix, region in regions.items():
+                subset = distances[region]
+                area = weights[region]
+                label = kind + suffix
+                summary["abs" + label] = np.average(subset, weights=area)
+                summary["rms" + label] = np.sqrt(np.average(subset ** 2, weights=area))
+
+                # Weighted P95 is the first distance covering 95% of this region's area.
+                if weighted:
+                    indices = order[region[order]] if suffix else order
+                    cumulative = weights[indices]
+                    np.cumsum(cumulative, out=cumulative)
+                    index = np.searchsorted(cumulative, 0.95 * cumulative[-1])
+                    percentile = distances[indices[index]]
+                else:
+                    percentile = np.percentile(subset, 95, method="linear")
+                summary["p95_abs" + label] = percentile
+
         super().__init__(mean=mean, min=minimum, max=maximum, mind=minimum - mean, maxd=maximum - mean, **summary)
 
 

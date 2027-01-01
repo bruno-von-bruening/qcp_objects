@@ -99,3 +99,35 @@ def test_legacy_centered_rms_round_trip():
     assert restored.rms == 5 and restored.rmsd == 4
     assert restored.p95_abs is None
     assert statistical_indicators(**restored.model_dump()) == restored
+
+
+def test_weighted_percentile_order_reuse(monkeypatch):
+    import numpy as np
+
+    # Include repeated magnitudes, unequal weights and a zero-area extremum.
+    rng = np.random.default_rng(42)
+    values = rng.integers(-40, 50, size=4097)
+    weights = rng.random(len(values))
+    values[0], weights[0] = 1000, 0
+    original = np.argsort
+    counts = []
+
+    def counted(samples):
+        counts.append(len(samples))
+        return original(samples)
+
+    monkeypatch.setattr(np, "argsort", counted)
+    stats = statistical_indicators(values, weights)
+    assert counts == [4096, 4096]
+    assert stats.max == 1000
+
+    # Independently sort each region, retaining the whole-surface mean.
+    delta = values - stats.mean
+    for suffix, mask in (("", weights > 0), ("_blw", delta < 0), ("_abv", delta > 0)):
+        keep = mask & (weights > 0)
+        for key, samples in (("p95_abs", values), ("p95_absd", delta)):
+            distances = np.abs(samples[keep])
+            order = original(distances)
+            cumulative = np.cumsum(weights[keep][order])
+            expected = distances[order[np.searchsorted(cumulative, 0.95 * cumulative[-1])]]
+            assert getattr(stats, key + suffix) == expected
